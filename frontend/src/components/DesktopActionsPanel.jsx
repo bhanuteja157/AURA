@@ -9,6 +9,7 @@ import {
   Clock,
   RefreshCw,
   AlertTriangle,
+  BookOpen,
 } from "lucide-react";
 
 export default function DesktopActionsPanel({ api, services, sessionId }) {
@@ -18,6 +19,7 @@ export default function DesktopActionsPanel({ api, services, sessionId }) {
   const [timerData, setTimerData] = useState(null);
   const [pendingProposal, setPendingProposal] = useState(null);
   const [actionResult, setActionResult] = useState(null);
+  const [offloadFolder, setOffloadFolder] = useState("documents");
   const [errorMsg, setErrorMsg] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -309,10 +311,65 @@ export default function DesktopActionsPanel({ api, services, sessionId }) {
             </button>
             <button
               type="button"
+              onClick={() => handleTimerAction("pause")}
+              className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+            >
+              Pause
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTimerAction("cancel")}
+              className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
               onClick={() => handleTimerAction("resume_conversation")}
               className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
             >
               Resume
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Cognitive Offloading (15-min Chunks, Read-Only Originals) */}
+      <div className="rounded-2xl border border-slate-800 bg-[#0b1628]/85 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2 text-sm font-semibold text-teal-100">
+              <BookOpen className="h-4 w-4 text-teal-300" />
+              Cognitive Offloading (15-Minute Chunks)
+            </div>
+            <p className="mt-1 text-xs text-slate-300">
+              Inspects an approved folder read-only and creates non-destructive 15-minute study notes &amp; schedules in your workspace.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Approved folder for cognitive offloading"
+              value={offloadFolder}
+              onChange={(e) => setOffloadFolder(e.target.value)}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+            >
+              <option value="documents">Documents</option>
+              <option value="desktop">Desktop</option>
+              <option value="downloads">Downloads</option>
+              <option value="workspace">AURA Workspace</option>
+            </select>
+            <button
+              type="button"
+              onClick={() =>
+                proposeAction(
+                  "cognitive_offload",
+                  offloadFolder,
+                  `Inspect '${offloadFolder}' read-only and create a 15-minute study plan`
+                )
+              }
+              className="rounded-lg bg-teal-500/20 px-3 py-1.5 text-xs font-medium text-teal-200 hover:bg-teal-500/30"
+            >
+              Propose Cognitive Offload
             </button>
           </div>
         </div>

@@ -47,7 +47,10 @@ export function saveEndpointsConfig(nextConfig) {
 
 export function isSameOriginUnified() {
   if (typeof window === "undefined") return false;
-  return window.location.port === "8000";
+  return (
+    window.location.port === "8000" &&
+    (window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost")
+  );
 }
 
 export const SUPPORTED_LANGUAGES = [
@@ -55,4 +58,5 @@ export const SUPPORTED_LANGUAGES = [
   { code: "hi", speechLocale: "hi-IN", label: "Hindi", nativeLabel: "हिन्दी" },
   { code: "kn", speechLocale: "kn-IN", label: "Kannada", nativeLabel: "ಕನ್ನಡ" },
   { code: "te", speechLocale: "te-IN", label: "Telugu", nativeLabel: "తెలుగు" },
+  { code: "ta", speechLocale: "ta-IN", label: "Tamil", nativeLabel: "தமிழ்" },
 ];

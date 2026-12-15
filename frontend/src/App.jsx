@@ -193,6 +193,7 @@ export default function App() {
             onUpdateAlias={(alias) => updateSessionMeta({ patientAlias: alias })}
             onOpenEscalation={openEscalation}
             onNavigateTab={setActiveTab}
+            onPlanSelected={setActivePlanId}
           />
         ) : null}
 

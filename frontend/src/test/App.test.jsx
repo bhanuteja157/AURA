@@ -1,12 +1,19 @@
 import React from "react";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import App from "../App";
+import { isLikelySelfEcho, speakText, stopSpeaking } from "../services/speechService";
 
 beforeEach(() => {
   localStorage.clear();
   vi.restoreAllMocks();
   global.fetch = vi.fn().mockRejectedValue(new Error("offline"));
+});
+
+afterEach(() => {
+  stopSpeaking();
+  delete window.SpeechRecognition;
+  delete window.webkitSpeechRecognition;
 });
 
 describe("AURA Frontend MVP", () => {
@@ -15,11 +22,12 @@ describe("AURA Frontend MVP", () => {
     expect(screen.getByText("AURA Sanctuary")).toBeInTheDocument();
     expect(screen.getByText(/No registration required/i)).toBeInTheDocument();
 
-    // All 4 languages selectable
+    // All 5 languages selectable (including Tamil)
     expect(screen.getAllByText("English").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("हिन्दी")).toBeInTheDocument();
     expect(screen.getByText("ಕನ್ನಡ")).toBeInTheDocument();
     expect(screen.getByText("తెలుగు")).toBeInTheDocument();
+    expect(screen.getByText("தமிழ்")).toBeInTheDocument();
 
     // Zero patient-facing checkboxes
     expect(document.querySelectorAll('input[type="checkbox"]').length).toBe(0);
@@ -260,5 +268,150 @@ describe("AURA Frontend MVP", () => {
     await waitFor(() => expect(screen.getByText("Approve & Execute")).toBeInTheDocument());
     fireEvent.click(screen.getByText("Approve & Execute"));
     await waitFor(() => expect(screen.getByText(/Calm Minimize applied/i)).toBeInTheDocument());
+  });
+
+  it("supports voice-first auto-resumption, anti-self-echo guard, mute/interrupt, and unified 8000 AI features", async () => {
+    const recognitionInstances = [];
+    class MockSpeechRecognition {
+      constructor() {
+        this.lang = "en-IN";
+        this.interimResults = true;
+        this.continuous = false;
+        this.aborted = false;
+        recognitionInstances.push(this);
+      }
+      start() {}
+      stop() {
+        this.onend?.();
+      }
+      abort() {
+        this.aborted = true;
+      }
+    }
+    window.SpeechRecognition = MockSpeechRecognition;
+
+    const spokenUtterances = [];
+    window.SpeechSynthesisUtterance = function MockUtterance(text) {
+      this.text = text;
+    };
+    window.speechSynthesis = {
+      cancel: vi.fn(),
+      getVoices: () => [{ lang: "en-IN", name: "Test English India Voice" }],
+      speak: (utt) => {
+        spokenUtterances.push(utt);
+      },
+    };
+
+    // Unit-check self-echo protection while speaking and within 3.5s cooldown window
+    speakText("I am here with you. Take a slow calm breath.", "en");
+    expect(isLikelySelfEcho("Take a slow calm breath")).toBe(true);
+    stopSpeaking();
+    expect(isLikelySelfEcho("Take a slow calm breath")).toBe(true);
+    expect(isLikelySelfEcho("Open calculator please")).toBe(false);
+
+    const mockJson = (data, status = 200) =>
+      Promise.resolve({
+        ok: status >= 200 && status < 300,
+        status,
+        headers: { get: () => "application/json" },
+        json: () => Promise.resolve(data),
+      });
+
+    global.fetch = vi.fn((url, opts = {}) => {
+      if (url.includes("/api/system/modules")) {
+        return mockJson({
+          service: "aura_unified",
+          modules: {
+            desktop_agent: { available: true, mounted_prefix: "/api/desktop" },
+            ai_engine: { available: true, mounted_prefix: "/api/ai" },
+            healthcare: { available: true, mounted_prefix: "/" },
+          },
+        });
+      }
+      if (url.includes("/api/ai/health")) {
+        return mockJson({ status: "ok", service: "ai_engine", gemini_configured: false, model: "gemini-4-hydrogen" });
+      }
+      if (url.includes("/api/desktop/session")) {
+        return mockJson({ break_recommended: false, conversation_paused: false, state: "active" });
+      }
+      if (url.includes("/api/ai/respond")) {
+        const body = JSON.parse(opts.body);
+        if (body.user_text.toLowerCase().includes("open notepad")) {
+          return mockJson({
+            session_id: body.session_id,
+            reply_text: "I can Open notepad safely. Would you like me to go ahead?",
+            voice_text: "I can Open notepad safely. Would you like me to go ahead?",
+            language: "en",
+            intent: "desktop_assistance",
+            risk_level: "low",
+            disc_style: "S",
+            bace_barriers: ["time_scheduling"],
+            desktop_task: {
+              task_id: "task_v1",
+              state: "proposed",
+              requires_approval: true,
+              human_summary: "Open Notepad",
+            },
+            gemini_used: false,
+          });
+        }
+        return mockJson({
+          session_id: body.session_id,
+          reply_text: "Opened Notepad cleanly with your permission.",
+          voice_text: "Opened Notepad cleanly with your permission.",
+          language: "en",
+          intent: "desktop_task_completed",
+          risk_level: "low",
+          disc_style: "S",
+          bace_barriers: ["time_scheduling"],
+          desktop_task: { task_id: "task_v1", state: "completed", requires_approval: true },
+          gemini_used: false,
+        });
+      }
+      return mockJson({});
+    });
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("3/3 Online")).toBeInTheDocument());
+    expect(screen.getByText("Offline Fallback Mode")).toBeInTheDocument();
+
+    // Tap primary Voice Orb -> start authorized hands-free voice session
+    fireEvent.click(screen.getByLabelText("Start voice input"));
+    expect(recognitionInstances.length).toBe(1);
+
+    // Emit final transcript -> automatically dispatches to AI without clicking Send
+    const rec1 = recognitionInstances[0];
+    rec1.onresult({
+      resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: "open notepad" } }],
+    });
+
+    await waitFor(() => expect(screen.getByText(/Desktop Consent Request/i)).toBeInTheDocument());
+    expect(spokenUtterances.length).toBeGreaterThanOrEqual(1);
+
+    // Finish TTS playback and wait for automatic listening resumption
+    spokenUtterances[spokenUtterances.length - 1].onend();
+    await waitFor(() => expect(recognitionInstances.length).toBeGreaterThanOrEqual(2), { timeout: 2000 });
+
+    // Self-echo emitted right after TTS must be filtered out instead of sent to backend
+    const callsBeforeEcho = global.fetch.mock.calls.filter(([u]) => u.includes("/api/ai/respond")).length;
+    const rec2 = recognitionInstances[recognitionInstances.length - 1];
+    rec2.onresult({
+      resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: "Would you like me to go ahead" } }],
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Filtered AURA speaker echo/i)).toBeInTheDocument();
+    });
+    expect(global.fetch.mock.calls.filter(([u]) => u.includes("/api/ai/respond")).length).toBe(callsBeforeEcho);
+
+    // Mute and unmute mic controls + stop button work cleanly
+    fireEvent.click(screen.getByText("Mute Mic"));
+    expect(screen.getByText("Mic Muted")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Yes, Go Ahead"));
+    await waitFor(() => expect(screen.getByText(/Opened Notepad cleanly/i)).toBeInTheDocument());
+
+    // Verify no patient-facing checkboxes exist across voice/desktop/screening flows
+    expect(document.querySelectorAll('input[type="checkbox"]').length).toBe(0);
   });
 });

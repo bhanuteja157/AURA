@@ -38,40 +38,61 @@ export async function discoverServices(customConfig = null) {
   const cfg = customConfig || loadEndpointsConfig();
   const unifiedBase = getEffectiveUnifiedBase(cfg);
 
-  const [unifiedModules, desktopHealth, aiHealth, healthcareHealth] = await Promise.all([
-    probeJson(`${unifiedBase}/api/system/modules`),
-    probeJson(`${cfg.desktopUrl}/health`),
-    probeJson(`${cfg.aiUrl}/health`),
-    probeJson(`${cfg.healthcareUrl}/health`),
-  ]);
+  const unifiedModules =
+    cfg.routingMode === "standalone"
+      ? null
+      : await probeJson(`${unifiedBase}/api/system/modules`);
 
   const unifiedUp = Boolean(unifiedModules && unifiedModules.service === "aura_unified");
   const modStatus = unifiedModules?.modules || {};
 
+  // Avoid noisy ERR_CONNECTION_REFUSED probes against dead 8001/8002/8003 ports when unified :8000 is active.
+  let desktopHealth = null;
+  let aiHealth = null;
+  let healthcareHealth = null;
+
+  if (unifiedUp && cfg.routingMode !== "standalone") {
+    if (modStatus.ai_engine?.available) {
+      aiHealth = await probeJson(`${unifiedBase}/api/ai/health`);
+    }
+  } else {
+    [desktopHealth, aiHealth, healthcareHealth] = await Promise.all([
+      probeJson(`${cfg.desktopUrl}/health`),
+      probeJson(`${cfg.aiUrl}/health`),
+      probeJson(`${cfg.healthcareUrl}/health`),
+    ]);
+  }
+
   const resolveDesktop = () => {
-    if (cfg.routingMode === "unified" || (cfg.routingMode === "auto" && unifiedUp && modStatus.desktop_agent?.available)) {
+    if ((cfg.routingMode === "unified" || cfg.routingMode === "auto") && unifiedUp && modStatus.desktop_agent?.available) {
       return { base: unifiedBase, available: true, mode: "unified:8000" };
     }
     if (desktopHealth?.status === "ok") {
       return { base: cfg.desktopUrl, available: true, mode: "standalone:8001" };
     }
-    if (unifiedUp && modStatus.desktop_agent?.available) {
-      return { base: unifiedBase, available: true, mode: "unified:8000" };
-    }
     return { base: cfg.desktopUrl, available: false, mode: "offline" };
   };
 
   const resolveAi = () => {
-    if (cfg.routingMode === "unified" && unifiedUp && modStatus.ai_engine?.available) {
-      return { base: `${unifiedBase}/api/ai`, available: true, mode: "unified:8000" };
-    }
-    if (cfg.routingMode === "auto" && unifiedUp && modStatus.ai_engine?.available) {
-      return { base: `${unifiedBase}/api/ai`, available: true, mode: "unified:8000" };
+    if ((cfg.routingMode === "unified" || cfg.routingMode === "auto") && unifiedUp && modStatus.ai_engine?.available) {
+      return {
+        base: `${unifiedBase}/api/ai`,
+        available: true,
+        mode: "unified:8000",
+        geminiConfigured: Boolean(aiHealth?.gemini_configured),
+        model: aiHealth?.model || "gemini-4-hydrogen",
+      };
     }
     if (aiHealth && (aiHealth.status === "ok" || aiHealth.service === "ai_engine")) {
-      return { base: cfg.aiUrl, available: true, mode: "standalone:8002" };
+      return {
+        base: cfg.aiUrl,
+        available: true,
+        mode: "standalone:8002",
+        geminiConfigured: Boolean(aiHealth?.gemini_configured),
+        model: aiHealth?.model || "gemini-4-hydrogen",
+      };
     }
-    return { base: cfg.aiUrl, available: false, mode: "offline" };
+    return { base: cfg.aiUrl, available: false, mode: "offline", geminiConfigured: false, model: null };
   };
 
   const resolveHealthcare = () => {
@@ -140,14 +161,64 @@ export function createAuraApi(endpointsState) {
   const dtBase = endpointsState?.desktop?.base ?? loadEndpointsConfig().unifiedUrl;
   const aiBase = endpointsState?.ai?.base ?? loadEndpointsConfig().aiUrl;
 
+  const aiPath = (sub) => (aiBase.endsWith("/api/ai") ? sub : `/ai${sub}`);
+
   return {
     // --- AI Engine (8002 or /api/ai on 8000) ---
     async sendAiMessage({ sessionId, userText, language, context = {} }) {
-      const path = aiBase.endsWith("/api/ai") ? "/respond" : "/ai/respond";
-      return requestJson(aiBase, path, {
+      return requestJson(aiBase, aiPath("/respond"), {
         method: "POST",
         body: { session_id: sessionId, user_text: userText, language, context },
-        service: "ai_engine (8002)",
+        service: "ai_engine (8000)",
+      });
+    },
+
+    getAiSession(sessionId) {
+      return requestJson(aiBase, aiPath(`/session/${encodeURIComponent(sessionId)}`), {
+        service: "ai_engine (8000)",
+      });
+    },
+
+    startScreening({ sessionId, instrument = "phq9", language = "en" }) {
+      return requestJson(aiBase, aiPath("/screening/start"), {
+        method: "POST",
+        body: { session_id: sessionId, instrument, language },
+        service: "ai_engine (8000)",
+      });
+    },
+
+    answerScreening({ sessionId, answer, language = null }) {
+      return requestJson(aiBase, aiPath("/screening/answer"), {
+        method: "POST",
+        body: { session_id: sessionId, answer, language },
+        service: "ai_engine (8000)",
+      });
+    },
+
+    getWaitMentoring({ sessionId, minutesWaiting = 5, userText = null, language = null, appointmentLabel = null }) {
+      return requestJson(aiBase, aiPath("/mentoring/waiting"), {
+        method: "POST",
+        body: {
+          session_id: sessionId,
+          minutes_waiting: minutesWaiting,
+          user_text: userText,
+          language,
+          appointment_label: appointmentLabel,
+        },
+        service: "ai_engine (8000)",
+      });
+    },
+
+    requestAiReferral({ sessionId, consentToShareSummary = false, reason = "User requested care referral", language = null }) {
+      return requestJson(aiBase, aiPath("/referral"), {
+        method: "POST",
+        body: {
+          session_id: sessionId,
+          consent_to_share_summary: consentToShareSummary,
+          reason,
+          language,
+        },
+        service: "ai_engine (8000)",
       });
     },
 

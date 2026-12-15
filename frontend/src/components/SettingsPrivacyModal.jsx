@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Settings, Trash2, RefreshCw, X, ShieldCheck, Server } from "lucide-react";
 
 export default function SettingsPrivacyModal({
@@ -12,6 +12,10 @@ export default function SettingsPrivacyModal({
 }) {
   const [form, setForm] = useState(config);
   const [wipedNotice, setWipedNotice] = useState(false);
+
+  useEffect(() => {
+    setForm(config);
+  }, [config, open]);
 
   if (!open) return null;
 
@@ -76,6 +80,22 @@ export default function SettingsPrivacyModal({
           {renderBadge("Unified Core (8000)", services?.unified)}
           {renderBadge("Desktop Agent (8001 / 8000)", services?.desktop)}
           {renderBadge("AI Engine (8002 / 8000)", services?.ai)}
+          {services?.ai?.available ? (
+            <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/50 px-3 py-1.5 text-[11px]">
+              <span className="text-slate-300">
+                AI Model ({services.ai.model || "gemini-4-hydrogen"})
+              </span>
+              <span
+                className={
+                  services.ai.geminiConfigured ? "text-emerald-300" : "text-amber-300"
+                }
+              >
+                {services.ai.geminiConfigured
+                  ? "Live Gemini Key Configured"
+                  : "Offline Fallback Mode (No GEMINI_API_KEY)"}
+              </span>
+            </div>
+          ) : null}
           {renderBadge("Healthcare & SafeBridge (8003 / 8000)", services?.healthcare)}
         </div>
 
