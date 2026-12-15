@@ -46,16 +46,6 @@ TELE_MANAS_RESOURCES = [
         "official_source": "https://112.gov.in/",
         "verified": True,
     },
-    {
-        "name": "KIRAN (MSJE Government of India Mental Health Rehabilitation Helpline)",
-        "phone": "1800-599-0019",
-        "alternate_phone": None,
-        "availability": "24/7 toll-free, 13 Indian languages",
-        "type": "government_helpline",
-        "cost": "Free",
-        "official_source": "https://www.mohfw.gov.in/",
-        "verified": True,
-    },
 ]
 
 

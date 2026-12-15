@@ -385,7 +385,7 @@ def test_handoff_preview_edit_approve_and_verified_helplines(client: TestClient)
     assert res.status_code == 200
     resources = res.json()["resources"]
     assert all(r.get("verified") is True for r in resources)
-    assert {r["phone"] for r in resources} == {"14416", "112", "1800-599-0019"}
+    assert {r["phone"] for r in resources} == {"14416", "112"}
 
     client.post(
         "/healthcare/checkin",
@@ -414,11 +414,21 @@ def test_handoff_preview_edit_approve_and_verified_helplines(client: TestClient)
         json={"session_id": "sess_prev", "draft_id": draft["draft_id"]},
     )
     assert blocked.status_code == 403
+    assert blocked.json()["error"]["code"] == "CONSENT_REQUIRED"
 
-    # Patient corrects notes and approves draft
+    # Unauthorized session cannot edit or export another session's draft
+    unauth_patch = client.patch(
+        f"/api/handoff/preview/{draft['draft_id']}",
+        json={"session_id": "sess_attacker", "patient_approved": True},
+    )
+    assert unauth_patch.status_code == 403
+    assert unauth_patch.json()["error"]["code"] == "SESSION_ACCESS_DENIED"
+
+    # Patient corrects notes and approves draft with matching session_id
     patched = client.patch(
         f"/api/handoff/preview/{draft['draft_id']}",
         json={
+            "session_id": "sess_prev",
             "symptom_history": ["Corrected symptom summary by patient"],
             "notes": "Approved after correction",
             "patient_approved": True,
@@ -427,13 +437,39 @@ def test_handoff_preview_edit_approve_and_verified_helplines(client: TestClient)
     assert patched.status_code == 200
     assert patched.json()["patient_approved"] is True
 
+    # Unauthorized session cannot export even an approved draft
+    unauth_export = client.post(
+        "/api/handoff",
+        json={"session_id": "sess_attacker", "draft_id": draft["draft_id"]},
+    )
+    assert unauth_export.status_code == 403
+    assert unauth_export.json()["error"]["code"] == "SESSION_ACCESS_DENIED"
+
     exported = client.post(
         "/api/handoff",
         json={"session_id": "sess_prev", "draft_id": draft["draft_id"]},
     )
     assert exported.status_code == 201
-    assert exported.json()["page_count"] == 1
-    assert exported.json()["summary"]["symptom_history"] == ["Corrected symptom summary by patient"]
+    exp_body = exported.json()
+    assert exp_body["page_count"] == 1
+    assert exp_body["summary"]["symptom_history"] == ["Corrected symptom summary by patient"]
+
+    # Unauthorized or missing session cannot download the clinical handoff PDF
+    no_sess_pdf = client.get(f"/api/handoff/{exp_body['handoff_id']}/pdf")
+    assert no_sess_pdf.status_code == 403
+    assert no_sess_pdf.json()["error"]["code"] == "SESSION_ACCESS_DENIED"
+
+    wrong_sess_pdf = client.get(
+        f"/api/handoff/{exp_body['handoff_id']}/pdf",
+        params={"session_id": "sess_attacker"},
+    )
+    assert wrong_sess_pdf.status_code == 403
+    assert wrong_sess_pdf.json()["error"]["code"] == "SESSION_ACCESS_DENIED"
+
+    # Authorized session downloads the PDF cleanly
+    ok_pdf = client.get(exp_body["download_url"])
+    assert ok_pdf.status_code == 200
+    assert ok_pdf.headers["content-type"] == "application/pdf"
 
 
 def test_ten_day_demo_simulation_completes_cleanly() -> None:

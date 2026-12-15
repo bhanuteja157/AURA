@@ -11,7 +11,7 @@ python -m venv healthcare\.venv
 .\healthcare\.venv\Scripts\python.exe -m pip install -r healthcare\requirements.txt
 
 # 2. Run Healthcare Backend on 127.0.0.1:8003
-.\healthcare\.venv\Scripts\python.exe -m uvicorn healthcare.main:app --host 127.0.0.1 --port 8003
+.\healthcare\start-healthcare.ps1
 
 # 3. Run automated tests
 .\healthcare\.venv\Scripts\python.exe -m pytest healthcare\tests -v
@@ -84,8 +84,7 @@ SafeBridge handles waiting-period scheduling, reminder times, and conversational
   ```
 - `GET /api/escalation/resources` — returns verified Government of India resources:
   - **Tele-MANAS:** `14416` / `1800-891-4416` (24/7 MoHFW, `https://telemanas.mohfw.gov.in/`)
-  - **Emergency Services:** `112` / `108`
-  - **KIRAN:** `1800-599-0019` (24/7 MSJE)
+  - **Emergency Services:** `112` / `108` (`https://112.gov.in/`)
 
 ### 6. Daily Wellbeing Check-Ins
 - `POST /healthcare/checkin` (alias: `POST /api/checkins`)
@@ -97,6 +96,6 @@ SafeBridge handles waiting-period scheduling, reminder times, and conversational
 
 ### 7. Patient-Approved One-Page Clinical Handoff PDF (For Ananya `5173`)
 1. **Preview:** `POST /api/handoff/preview` with `{ "session_id": "sess_123", "patient_alias": "..." }` -> returns `draft_id` and editable clinical fields (`patient_approved: false`).
-2. **Correct & Approve:** `PATCH /api/handoff/preview/{draft_id}` -> patient edits any field (`symptom_history`, `screening_results`, `sleep_trends`, `functional_difficulties`, `notes`) and sets `patient_approved: true`.
-3. **Generate PDF:** `POST /api/handoff` with `{ "session_id": "sess_123", "draft_id": "..." }` (refuses with `403 CONSENT_REQUIRED` unless approved) -> returns `page_count: 1` and `download_url: "/api/handoff/{handoff_id}/pdf"`.
-4. **Download PDF:** `GET /api/handoff/{handoff_id}/pdf` -> `application/pdf` (strictly 1 A4 page).
+2. **Correct & Approve:** `PATCH /api/handoff/preview/{draft_id}` with `{ "session_id": "sess_123", ... , "patient_approved": true }` -> enforces matching `session_id`; patient edits any field (`symptom_history`, `screening_results`, `sleep_trends`, `functional_difficulties`, `notes`).
+3. **Generate PDF:** `POST /api/handoff` with `{ "session_id": "sess_123", "draft_id": "..." }` (refuses with `403 CONSENT_REQUIRED` unless approved, or `403 SESSION_ACCESS_DENIED` on session mismatch) -> returns `page_count: 1` and `download_url: "/api/handoff/{handoff_id}/pdf?session_id=sess_123"`.
+4. **Download PDF:** `GET /api/handoff/{handoff_id}/pdf?session_id=sess_123` (or `X-Session-ID: sess_123`) -> `application/pdf` (strictly 1 A4 page; unauthorized or missing sessions receive `403 SESSION_ACCESS_DENIED`).

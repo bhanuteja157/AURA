@@ -152,7 +152,7 @@ def generate_one_page_handoff_pdf(
     c.drawString(
         margin + 8,
         59,
-        "IMMEDIATE HUMAN ESCALATION: Tele-MANAS 14416 / 1-800-891-4416 (24x7 Free) | Emergency: 112 | Kiran: 1800-599-0019",
+        "IMMEDIATE HUMAN ESCALATION: Tele-MANAS 14416 / 1800-891-4416 (24x7 Free) | Emergency: 112",
     )
     c.setFillColor(colors.HexColor("#333333"))
     c.setFont("Helvetica", 8)

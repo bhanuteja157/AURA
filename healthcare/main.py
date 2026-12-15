@@ -418,6 +418,7 @@ def list_appointments(
                     "difficulty_trend": r["difficulty_trend"],
                     "safebridge_plan_id": r["safebridge_plan_id"],
                     "is_simulated": True,
+                    "booking_disclaimer": SIMULATED_DATA_DISCLAIMER,
                     "created_at": r["created_at"],
                 }
             )
@@ -549,6 +550,23 @@ def safebridge_assess(payload: SafeBridgeAssessRequest) -> SafeBridgeAssessRespo
 def create_safebridge_plan(payload: SafeBridgePlanRequest) -> SafeBridgePlanResponse:
     """Create an adaptive SafeBridge plan for any waiting period (3, 10, 20, or N days)."""
     with get_connection() as conn:
+        if payload.appointment_id:
+            appt_row = conn.execute(
+                "SELECT session_id FROM appointments WHERE appointment_id = ?",
+                (payload.appointment_id,),
+            ).fetchone()
+            if not appt_row:
+                raise ApiError(
+                    status_code=404,
+                    code="APPOINTMENT_NOT_FOUND",
+                    message=f"Appointment '{payload.appointment_id}' was not found.",
+                )
+            if appt_row["session_id"] != payload.session_id:
+                raise ApiError(
+                    status_code=403,
+                    code="SESSION_ACCESS_DENIED",
+                    message="Appointment belongs to a different session.",
+                )
         alternatives = (
             recommend_affordable_alternatives(conn, current_wait_days=payload.waiting_days)
             if payload.difficulty_trend == "worsening"
@@ -1022,7 +1040,7 @@ def list_checkins(session_id: str = Query(..., min_length=1)) -> dict[str, Any]:
 
 @app.get("/api/escalation/resources")
 def get_escalation_resources() -> dict[str, Any]:
-    """Return verified immediate human-support escalation pathways (Tele-MANAS 14416, 112, KIRAN)."""
+    """Return verified immediate human-support escalation pathways (Tele-MANAS 14416, 112)."""
     return {
         "immediate_human_support": True,
         "resources": TELE_MANAS_RESOURCES,
@@ -1147,18 +1165,28 @@ def create_handoff_preview(payload: HandoffPreviewRequest) -> HandoffDraftRespon
 
 @app.patch("/api/handoff/preview/{draft_id}", response_model=HandoffDraftResponse)
 def update_handoff_preview(
-    draft_id: str, payload: HandoffDraftUpdateRequest
+    draft_id: str,
+    payload: HandoffDraftUpdateRequest,
+    request: Request,
+    session_id: str | None = Query(default=None),
 ) -> HandoffDraftResponse:
     """Allow the patient to correct and approve their clinical handoff summary before PDF export."""
+    caller_session = payload.session_id or session_id or request.headers.get("X-Session-ID")
     with get_connection() as conn:
         row = conn.execute(
-            "SELECT draft_json FROM handoff_drafts WHERE draft_id = ?", (draft_id,)
+            "SELECT session_id, draft_json FROM handoff_drafts WHERE draft_id = ?", (draft_id,)
         ).fetchone()
         if not row:
             raise ApiError(
                 status_code=404,
                 code="HANDOFF_DRAFT_NOT_FOUND",
                 message=f"Handoff preview draft '{draft_id}' was not found.",
+            )
+        if not caller_session or row["session_id"] != caller_session:
+            raise ApiError(
+                status_code=403,
+                code="SESSION_ACCESS_DENIED",
+                message="Unauthorized session cannot view or edit this clinical handoff draft.",
             )
         draft = HandoffDraftResponse.model_validate_json(row["draft_json"])
         if payload.patient_alias is not None:
@@ -1209,7 +1237,7 @@ def create_clinical_handoff(
         draft: HandoffDraftResponse | None = None
         if payload.draft_id:
             drow = conn.execute(
-                "SELECT draft_json FROM handoff_drafts WHERE draft_id = ?",
+                "SELECT session_id, draft_json FROM handoff_drafts WHERE draft_id = ?",
                 (payload.draft_id,),
             ).fetchone()
             if not drow:
@@ -1217,6 +1245,12 @@ def create_clinical_handoff(
                     status_code=404,
                     code="HANDOFF_DRAFT_NOT_FOUND",
                     message=f"Handoff preview draft '{payload.draft_id}' was not found.",
+                )
+            if drow["session_id"] != payload.session_id:
+                raise ApiError(
+                    status_code=403,
+                    code="SESSION_ACCESS_DENIED",
+                    message="Unauthorized session cannot export another session's handoff draft.",
                 )
             draft = HandoffDraftResponse.model_validate_json(drow["draft_json"])
 
@@ -1321,7 +1355,7 @@ def create_clinical_handoff(
         patient_approved=True,
         page_count=page_count,
         pdf_filename=pdf_filename,
-        download_url=f"/api/handoff/{handoff_id}/pdf",
+        download_url=f"/api/handoff/{handoff_id}/pdf?session_id={payload.session_id}",
         is_simulated_context=True,
         summary=summary,
         created_at=created_at,
@@ -1329,11 +1363,16 @@ def create_clinical_handoff(
 
 
 @app.get("/api/handoff/{handoff_id}/pdf")
-def download_handoff_pdf(handoff_id: str) -> FileResponse:
+def download_handoff_pdf(
+    handoff_id: str,
+    request: Request,
+    session_id: str | None = Query(default=None),
+) -> FileResponse:
     """Download a previously generated patient-approved one-page clinical handoff PDF."""
+    caller_session = session_id or request.headers.get("X-Session-ID")
     with get_connection() as conn:
         row = conn.execute(
-            "SELECT pdf_path, patient_approved FROM handoffs WHERE handoff_id = ?",
+            "SELECT session_id, pdf_path, patient_approved FROM handoffs WHERE handoff_id = ?",
             (handoff_id,),
         ).fetchone()
     if not row:
@@ -1341,6 +1380,12 @@ def download_handoff_pdf(handoff_id: str) -> FileResponse:
             status_code=404,
             code="HANDOFF_NOT_FOUND",
             message=f"Clinical handoff '{handoff_id}' was not found.",
+        )
+    if not caller_session or row["session_id"] != caller_session:
+        raise ApiError(
+            status_code=403,
+            code="SESSION_ACCESS_DENIED",
+            message="Unauthorized session cannot access this clinical handoff document.",
         )
     if not row["patient_approved"]:
         raise ApiError(

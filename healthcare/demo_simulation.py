@@ -189,6 +189,7 @@ def _execute_flow(client: Any) -> dict[str, Any]:
     edited = client.patch(
         f"/api/handoff/preview/{preview['draft_id']}",
         json={
+            "session_id": session_id,
             "notes": "Patient corrected note: prefers evening telehealth slots after 5 PM.",
             "screening_results": {"PHQ-9_baseline": "13 (Moderate, advisory)", "SafeBridge": "Reassessed Day 5"},
             "patient_approved": True,

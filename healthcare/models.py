@@ -258,6 +258,7 @@ class HandoffPreviewRequest(BaseModel):
 
 
 class HandoffDraftUpdateRequest(BaseModel):
+    session_id: str | None = Field(default=None, min_length=1)
     patient_alias: str | None = Field(default=None, min_length=1, max_length=120)
     recipient_clinician: str | None = Field(default=None, max_length=120)
     symptom_history: list[str] | None = None
