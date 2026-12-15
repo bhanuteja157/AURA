@@ -27,6 +27,7 @@ from desktop_agent.config import (
     SENSITIVE_EXTENSIONS,
     SENSITIVE_PATH_NAMES,
     SUPPORTED_DOCUMENT_EXTENSIONS,
+    UNIFIED_PORT,
     DesktopAgentSettings,
 )
 from desktop_agent.schemas import (
@@ -38,7 +39,7 @@ from desktop_agent.schemas import (
 )
 
 _ALLOWED_LOCALHOST_PORTS = frozenset(
-    {DEFAULT_PORT, AI_ENGINE_PORT, HEALTHCARE_PORT, FRONTEND_PORT}
+    {UNIFIED_PORT, DEFAULT_PORT, AI_ENGINE_PORT, HEALTHCARE_PORT, FRONTEND_PORT}
 )
 _SHELL_METACHAR_RE = re.compile(r"[;&|`$<>]")
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_-]+")

@@ -2,27 +2,26 @@
 
 This document defines the service ports, security boundaries, shared health check schema, and initial cross-service integration contracts for AURA.
 
-> **Implementation Scope:** `desktop_agent` (`/health` and `/api/desktop/*`) is implemented and running on `127.0.0.1:8001`. Sections 5.2–5.4 define integration contracts for `ai_engine`, `healthcare`, and `frontend`.
+> **Architecture Update (Unified Single Server):** AURA now runs as **one unified FastAPI application on `http://127.0.0.1:8000`** (`main.py`), mounting module `APIRouter`s under relative paths (`/api/desktop/*`, `/api/ai/*`, `/api/healthcare/*`), serving the React production build (`frontend/dist/`) at `/`, and routing cross-module calls internally in Python.
 
 ---
 
-## 1. Service Registry & Ports
+## 1. Unified Module Registry (`http://127.0.0.1:8000`)
 
-| Service | Owner | Module | Base URL | Host Binding |
-| --- | --- | --- | --- | --- |
-| Desktop Agent | Bhanu | `desktop_agent/` | `http://127.0.0.1:8001` | `127.0.0.1` (loopback only) |
-| AI Engine | Manish | `ai_engine/` | `http://127.0.0.1:8002` | `127.0.0.1` |
-| Healthcare Backend & SafeBridge | Tarun | `healthcare/` | `http://127.0.0.1:8003` | `127.0.0.1` |
-| Frontend & Voice UI | Ananya | `frontend/` | `http://localhost:5173` | `localhost` (`5173`) |
+| Module | Owner | Path Prefix | Integration Method |
+| --- | --- | --- | --- |
+| Unified Core | Bhanu | `/`, `/health`, `/api/system/modules` | `main.py` (`127.0.0.1:8000` loopback only) |
+| Desktop Agent | Bhanu | `/api/desktop/*` | `desktop_agent.router.create_desktop_router` (`APIRouter`) |
+| AI Engine | Manish | `/api/ai/*` | Auto-discovered `router` / `app` + `bind_desktop_engine(engine)` |
+| Healthcare Backend & SafeBridge | Tarun | `/api/healthcare/*` | Auto-discovered `router` / `app` + `init_db()` + `handle_desktop_activity` |
+| Frontend & Voice UI | Ananya | `/` (`frontend/dist/`) | Built static files served by FastAPI (`StaticFiles` + SPA fallback) |
 
 ---
 
 ## 2. Security, Binding & Privacy Rules
 
-1. **Loopback Binding:** `desktop_agent` must bind strictly to `127.0.0.1:8001` (never `0.0.0.0`) so desktop control cannot be accessed from external network interfaces.
-2. **Restricted CORS:** Backend services must allow CORS requests **only** from local frontend origins:
-   - `http://localhost:5173`
-   - `http://127.0.0.1:5173`
+1. **Loopback Binding:** The unified server must bind strictly to `127.0.0.1:8000` (never `0.0.0.0`) so desktop control cannot be accessed from external network interfaces.
+2. **Restricted CORS & Same-Origin Static UI:** Frontend static files are served from `http://127.0.0.1:8000/` using relative `/api/...` paths. CORS is restricted strictly to local origins (`http://127.0.0.1:8000`, `http://localhost:8000`, and optional local Vite dev origins `http://localhost:5173`, `http://127.0.0.1:5173`).
 3. **No Sensitive Data in Git:** API keys, `.env` files, virtual environments, desktop screenshots, audio recordings, and patient data (PHI/PII) must remain local and excluded by `.gitignore`.
 4. **Safe Automation Gate:** Any state-changing desktop action triggered from AI Engine or Frontend must carry an explicit `session_id` and `requires_confirmation` flag.
 
@@ -76,11 +75,11 @@ All non-2xx API responses across services should follow:
 
 ## 5. Service Interface Contracts (Integration Draft)
 
-### 5.1 Desktop Agent (`http://127.0.0.1:8001` — Bhanu)
+### 5.1 Desktop Agent (`/api/desktop/*` on `http://127.0.0.1:8000` — Bhanu)
 
 > Full integration schemas, AI Engine tool definitions, SafeBridge escalation contracts, and Frontend JavaScript examples are documented in [contracts/desktop-integration.md](desktop-integration.md).
 
-All endpoints below are implemented on `127.0.0.1:8001` with CORS restricted to `http://localhost:5173` and `http://127.0.0.1:5173`.
+All endpoints below are mounted on `http://127.0.0.1:8000` (preserving compatibility if `desktop_agent.main:app` is also tested directly).
 
 - `GET /health` — Service health verification (**implemented**; schema in Section 3).
 - `GET /api/desktop/actions` — Returns supported action catalog, approved apps (`calculator`, `notepad`, `explorer`, `chrome`, `vscode`), approved websites, user-approved folders, workspace directory, supported document formats (`.txt`, `.md`, `.csv`, `.json`, `.py`, `.pdf`, `.docx`), token TTL (`120s`), and max sequential actions (`10`).
@@ -204,10 +203,11 @@ Added `ActionType` values (preserve existing 13 actions unchanged):
   - **Task lifecycle events** (`category: "task_lifecycle"`): `task_proposed`, `task_approved`, `task_running`, `task_step_completed`, `task_paused`, `task_steps_appended`, `task_completed`, `task_declined`, `task_cancelled`, `automation_stopped`.
   - **De-escalation events** (`category: "calm_workspace" | "night_winddown" | "cognitive_offloading"`): `calm_minimized`, `calm_restored`, `winddown_applied`, `winddown_reverted`, `cognitive_offload_completed`.
 
-### 5.2 AI Engine (`http://127.0.0.1:8002` — Manish)
+### 5.2 AI Engine (`/api/ai/*` — Manish)
 
-- `GET /health` — Service health verification *(planned)*.
-- `POST /ai/respond` *(planned)* — Processes user message/transcript, evaluates emotional/mentoring context, and proposes optional desktop or healthcare actions.
+- Auto-mounted by root `main.py` when `ai_engine/` contains `router` (`APIRouter`) or `app` (`FastAPI`).
+- Internal Python hook: expose `bind_desktop_engine(engine, task_manager)` in `ai_engine/main.py` to propose desktop tasks directly in Python without HTTP port calls.
+- `POST /api/ai/respond` *(integration contract)* — Processes user message/transcript, evaluates emotional/mentoring context, and proposes optional desktop or healthcare actions.
   - Request:
     ```json
     {
@@ -228,10 +228,11 @@ Added `ActionType` values (preserve existing 13 actions unchanged):
     }
     ```
 
-### 5.3 Healthcare Backend & SafeBridge (`http://127.0.0.1:8003` — Tarun)
+### 5.3 Healthcare Backend & SafeBridge (`/api/healthcare/*` — Tarun)
 
-- `GET /health` — Service health verification *(planned)*.
-- `POST /safebridge/assess` *(planned)* — Evaluates distress/crisis signals and returns SafeBridge intervention guidance.
+- Auto-mounted by root `main.py` when `healthcare/` contains `router` (`APIRouter`) or `app` (`FastAPI`).
+- Startup DB & internal hooks: expose `init_db()` / `check_db_health()` for FastAPI `lifespan`, and `handle_desktop_activity(snapshot)` to receive PHI-free desktop activity directly in Python.
+- `POST /api/healthcare/safebridge/assess` *(integration contract)* — Evaluates distress/crisis signals and returns SafeBridge intervention guidance.
   - Request:
     ```json
     {
@@ -250,9 +251,10 @@ Added `ActionType` values (preserve existing 13 actions unchanged):
       "helpline_resources": []
     }
     ```
-- `POST /healthcare/checkin` *(planned)* — Stores local mood/wellness check-in metadata (PHI stays local and excluded from Git).
+- `POST /api/healthcare/checkin` *(integration contract)* — Stores local mood/wellness check-in metadata (PHI stays local and excluded from Git).
 
-### 5.4 Frontend & Multilingual Voice (`http://localhost:5173` — Ananya)
+### 5.4 Frontend & Multilingual Voice (`/` served from `frontend/dist/` — Ananya)
 
-- Calls `desktop_agent` (`8001`), `ai_engine` (`8002`), and `healthcare` (`8003`) directly over HTTP/JSON on loopback.
+- Built into `frontend/dist/` and served at `http://127.0.0.1:8000/` by the same Uvicorn process.
+- Uses **relative API paths** (`/api/desktop/*`, `/api/ai/*`, `/api/healthcare/*`, `/api/system/modules`, `/health`) with no hardcoded localhost service ports.
 - Sends BCP-47 language tags (`en`, `hi`, etc.) and `session_id` consistently across requests.

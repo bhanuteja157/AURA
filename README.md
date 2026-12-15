@@ -1,50 +1,53 @@
 # AURA — Adaptive Understanding and Responsive Assistant
 
-An agentic AI-powered mental healthcare and personal assistance platform.
+An agentic AI-powered mental healthcare and personal assistance platform running on a **single unified FastAPI server at `http://127.0.0.1:8000`**.
 
-## Team Responsibilities
+## Unified Architecture & Team Responsibilities
 
-| Member | Module | Responsibility | Service Port |
+| Member | Module | Responsibility | Unified Mount / Path |
 | --- | --- | --- | --- |
-| Bhanu | `desktop_agent/` | Desktop automation and final integration | `8001` (`127.0.0.1`) |
-| Manish | `ai_engine/` | AI intelligence and mentoring | `8002` |
-| Tarun | `healthcare/` | Healthcare backend and SafeBridge | `8003` |
-| Ananya | `frontend/` | Frontend and multilingual voice interaction | `5173` |
+| Bhanu | `main.py`, `desktop_agent/` | Desktop automation, digital de-escalation, and unified integration | `/api/desktop/*`, `/health`, `/api/system/modules` |
+| Manish | `ai_engine/` | AI intelligence and mentoring | `/api/ai/*` (auto-mounted when present) |
+| Tarun | `healthcare/` | Healthcare backend and SafeBridge | `/api/healthcare/*` (auto-mounted when present) |
+| Ananya | `frontend/` | Frontend and multilingual voice interaction | `/` (static production build from `frontend/dist/`) |
 
 ## Repository Structure
 
 ```text
 AURA/
-├── desktop_agent/      # Local Windows desktop automation FastAPI service (port 8001)
-├── ai_engine/          # Agentic AI reasoning & mentoring service (port 8002)
-├── healthcare/         # Healthcare backend & SafeBridge safety layer (port 8003)
-├── frontend/           # Web UI & multilingual voice interface (port 5173)
-├── contracts/          # Shared API contracts across services
-│   └── api-contract.md
-├── .env.example        # Environment & port configuration template
-├── .gitignore          # Excludes keys, venvs, screenshots, and patient data
+├── main.py             # Unified FastAPI entrypoint on http://127.0.0.1:8000
+├── start-aura.ps1      # Single-command PowerShell launcher (builds frontend if present + runs Uvicorn)
+├── desktop_agent/      # Windows desktop automation, Calm Workspace, timers, SafeBridge interrupt
+├── ai_engine/          # Agentic AI reasoning & mentoring router/module
+├── healthcare/         # Healthcare backend, SafeBridge & DB lifecycle module
+├── frontend/           # React frontend (built into frontend/dist/ and served by main.py)
+├── contracts/          # Shared API & integration contracts
+│   ├── api-contract.md
+│   └── desktop-integration.md
+├── .env.example        # Unified environment configuration template
+├── .gitignore          # Excludes keys, venvs, node_modules, screenshots, and patient data
 └── README.md
 ```
 
-## Quick Start (Desktop Agent)
+## Quick Start (Unified Server on `127.0.0.1:8000`)
 
 1. Copy `.env.example` to `.env` if customizing local settings.
-2. Run the Desktop Agent from the project root using its virtual environment:
+2. Start the entire AURA server with one Uvicorn process:
 
 ```powershell
-.\desktop_agent\.venv\Scripts\python.exe -m uvicorn desktop_agent.main:app --host 127.0.0.1 --port 8001
+powershell -ExecutionPolicy Bypass -File .\start-aura.ps1
 ```
 
-3. Verify the health endpoint:
+3. Verify the unified application:
+   - App / Landing / Static UI: `http://127.0.0.1:8000/`
+   - Health Check: `http://127.0.0.1:8000/health`
+   - Module Compatibility Status: `http://127.0.0.1:8000/api/system/modules`
+   - Swagger API Docs: `http://127.0.0.1:8000/docs`
 
-```powershell
-Invoke-RestMethod -Uri http://127.0.0.1:8001/health
-```
-
-> **Windows PowerShell note:** If PowerShell blocks `.ps1` scripts (such as `npm` or `Activate.ps1`), use `npm.cmd` for Node/npm commands and invoke `.\desktop_agent\.venv\Scripts\python.exe` directly (or run inside `cmd.exe`).
+> **Windows PowerShell note:** If PowerShell blocks `.ps1` scripts (such as `npm` or `Activate.ps1`), use `powershell -ExecutionPolicy Bypass -File .\start-aura.ps1`, invoke `npm.cmd`, or run `.\desktop_agent\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000`.
 
 ## Shared Contract & Security Rules
 
-- See [contracts/api-contract.md](contracts/api-contract.md) for cross-service ports, health checks, and payload schemas.
-- `desktop_agent` binds exclusively to `127.0.0.1` and restricts CORS to the local frontend (`http://localhost:5173`, `http://127.0.0.1:5173`).
+- See [contracts/api-contract.md](contracts/api-contract.md) and [contracts/desktop-integration.md](contracts/desktop-integration.md) for endpoint schemas, relative API paths, and internal Python integration hooks.
+- The unified server binds strictly to `127.0.0.1:8000` (never `0.0.0.0`) and enforces single-use 120s approval tokens and SafeBridge urgent escalation interruption.
 - Never commit `.env` files, API keys, virtual environments, desktop screenshots, or patient data.

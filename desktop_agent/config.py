@@ -11,6 +11,7 @@ SERVICE_VERSION = "0.1.0"
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8001
+UNIFIED_PORT = 8000
 AI_ENGINE_PORT = 8002
 HEALTHCARE_PORT = 8003
 FRONTEND_PORT = 5173
@@ -233,6 +234,7 @@ class DesktopAgentSettings:
     screenshots_dir: Path
     ai_engine_url: str = DEFAULT_AI_ENGINE_URL
     healthcare_url: str = DEFAULT_HEALTHCARE_URL
+    unified_mode: bool = False
 
 
 def get_host() -> str:
@@ -340,6 +342,51 @@ def get_default_workspace_dir() -> Path:
     return (Path.home() / "Documents" / "AURA").resolve()
 
 
+def get_unified_port() -> int:
+    """Return configured TCP port for the unified AURA server (default 8000)."""
+    raw_port = os.getenv("AURA_PORT", str(UNIFIED_PORT)).strip()
+    try:
+        return int(raw_port)
+    except ValueError:
+        return UNIFIED_PORT
+
+
+def get_unified_host() -> str:
+    """Return loopback host binding for the unified AURA server."""
+    configured = os.getenv("AURA_HOST", DEFAULT_HOST).strip()
+    if configured not in ("127.0.0.1", "localhost"):
+        return DEFAULT_HOST
+    return configured
+
+
+def load_unified_settings() -> DesktopAgentSettings:
+    """Build settings for the unified single-server AURA deployment on 127.0.0.1:8000."""
+    host = get_unified_host()
+    port = get_unified_port()
+    origins = [
+        f"http://{host}:{port}",
+        f"http://localhost:{port}",
+        *get_allowed_origins(),
+    ]
+    deduped_origins: list[str] = []
+    for origin in origins:
+        if origin not in deduped_origins:
+            deduped_origins.append(origin)
+
+    return DesktopAgentSettings(
+        host=host,
+        port=port,
+        allowed_origins=deduped_origins,
+        token_ttl_seconds=APPROVAL_TOKEN_TTL_SECONDS,
+        approved_dirs=get_default_approved_dirs(),
+        workspace_dir=get_default_workspace_dir(),
+        screenshots_dir=SCREENSHOTS_DIR.resolve(),
+        ai_engine_url="/api/ai",
+        healthcare_url="/api/healthcare",
+        unified_mode=True,
+    )
+
+
 def load_settings() -> DesktopAgentSettings:
     """Build runtime settings from environment with secure defaults."""
     return DesktopAgentSettings(
@@ -352,4 +399,5 @@ def load_settings() -> DesktopAgentSettings:
         screenshots_dir=SCREENSHOTS_DIR.resolve(),
         ai_engine_url=os.getenv("AI_ENGINE_URL", DEFAULT_AI_ENGINE_URL).strip() or DEFAULT_AI_ENGINE_URL,
         healthcare_url=os.getenv("HEALTHCARE_URL", DEFAULT_HEALTHCARE_URL).strip() or DEFAULT_HEALTHCARE_URL,
+        unified_mode=False,
     )

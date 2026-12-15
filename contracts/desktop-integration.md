@@ -1,21 +1,22 @@
-# AURA Desktop Agent Integration Guide (`http://127.0.0.1:8001`)
+# AURA Unified Integration Guide (`http://127.0.0.1:8000`)
 
-This integration contract is the single reference for connecting **Manish's AI Engine (`8002`)**, **Tarun's Healthcare & SafeBridge (`8003`)**, and **Ananya's Frontend (`5173`)** to **Bhanu's Desktop Agent (`8001`)**.
+This integration contract is the single reference for integrating **Manish's AI Engine (`ai_engine/`)**, **Tarun's Healthcare & SafeBridge (`healthcare/`)**, **Ananya's Frontend (`frontend/`)**, and **Bhanu's Desktop Agent (`desktop_agent/`)** inside **ONE unified FastAPI server on `http://127.0.0.1:8000`**.
 
 ---
 
-## 1. Service Ports, Localhost Security & Consent Rules
+## 1. Unified Architecture, Security & Consent Rules
 
-| Service | Owner | Base URL | Role |
+| Module | Owner | Unified Mount / Path | Integration Mechanism |
 | --- | --- | --- | --- |
-| Desktop Agent | Bhanu | `http://127.0.0.1:8001` | Local Windows automation, Calm Workspace, timers, SafeBridge interrupt |
-| AI Engine | Manish | `http://127.0.0.1:8002` | Reasoning, mentoring, structured tool proposals |
-| Healthcare & SafeBridge | Tarun | `http://127.0.0.1:8003` | SafeBridge risk gating, activity receiver, appointments |
-| Frontend & Voice UI | Ananya | `http://localhost:5173` | Multilingual UI, TTS/STT voice loop |
+| Unified Core | Bhanu | `/`, `/health`, `/api/system/modules` | Root `main.py` (`127.0.0.1:8000` loopback only) |
+| Desktop Agent | Bhanu | `/api/desktop/*` | Mounted `APIRouter` (`desktop_agent.router`) |
+| AI Engine | Manish | `/api/ai/*` | Auto-discovered `APIRouter` + `bind_desktop_engine(engine, task_manager)` |
+| Healthcare & SafeBridge | Tarun | `/api/healthcare/*` | Auto-discovered `APIRouter` + `init_db()` + `handle_desktop_activity` |
+| Frontend & Voice UI | Ananya | `/` (`frontend/dist/`) | Static production files served by FastAPI + relative `/api/*` paths |
 
 ### Security & Consent Guarantees
-- **Loopback-only binding:** `desktop_agent` binds strictly to `127.0.0.1:8001` (`0.0.0.0` is overridden to `127.0.0.1`).
-- **Strict CORS:** Only `http://localhost:5173` and `http://127.0.0.1:5173` are allowed (wildcard `*` is stripped).
+- **Loopback-only binding:** The unified server binds strictly to `127.0.0.1:8000` (`0.0.0.0` is overridden to `127.0.0.1`).
+- **Same-Origin Static UI & Strict CORS:** Because the React production bundle is served from `http://127.0.0.1:8000/`, frontend API calls use **relative paths** (`/api/desktop/...`) without cross-port requests. CORS remains restricted to local origins (`http://127.0.0.1:8000`, `http://localhost:8000`, and optional Vite dev origins `http://localhost:5173`, `http://127.0.0.1:5173`).
 - **Explicit consent:** No action executes on `/propose` or `/tasks/propose`. Execution requires explicit user approval via `/confirm` or `/tasks/{task_id}/respond`.
 - **Single-use 120s tokens (`approval_token` vs `approval_id`):**
   - Every proposal returns both `approval_id` (equal to `proposal_id`, e.g. `"prop_a1b2c3d4e5f6a7b8"`) and `approval_token` (`"aura_tok_..."`).
@@ -27,10 +28,11 @@ This integration contract is the single reference for connecting **Manish's AI E
 
 ## 2. Complete Endpoint & Action Directory
 
-### 2.1 Core & Integration Endpoints
-- `GET /health` — Service health & host/port verification
+### 2.1 Core, System & Integration Endpoints
+- `GET /health` — Unified server health, host/port (`127.0.0.1:8000`), module availability, and database status
+- `GET /api/system/modules` — Detailed compatibility report for `desktop_agent`, `ai_engine`, `healthcare`, `frontend`, and `database`
 - `GET /api/desktop/actions` — Action catalog (`18` actions), approved apps/websites/folders, TTL (`120s`)
-- `GET /api/desktop/tools` — JSON Schema tool definitions for AI Engine (`8002`)
+- `GET /api/desktop/tools` — JSON Schema tool definitions using relative paths (`/api/desktop/*`, `/api/ai`, `/api/healthcare`)
 - `POST /api/desktop/propose` — Validate action(s) and issue `approval_id` + single-use `approval_token`
 - `POST /api/desktop/confirm` — Consume `approval_token` to deny (`approved: false`) or run (`approved: true`)
 - `GET /api/desktop/status` — Live state, active window, `psutil` stats, session, escalation, history, events
@@ -49,8 +51,8 @@ This integration contract is the single reference for connecting **Manish's AI E
 - `POST /api/desktop/tasks/{task_id}/append` — Dynamically append validated steps (requires fresh approval)
 - `GET /api/desktop/events` — Poll voice prompts & task/timer/SafeBridge events
 
-### 2.3 SafeBridge & Healthcare Endpoints (`port 8003` integration)
-- `GET /api/desktop/safebridge/activity` — Return PHI-free wellness/activity snapshot (`?push=true` sends to `http://127.0.0.1:8003/safebridge/activity`)
+### 2.3 SafeBridge & Healthcare Endpoints (In-Process / `/api/healthcare` integration)
+- `GET /api/desktop/safebridge/activity` — Return PHI-free wellness/activity snapshot (`?push=true` calls `healthcare` handler in-process when mounted)
 - `POST /api/desktop/safebridge/reminder` — Surface PHI-free appointment reminder + voice event
 - `POST /api/desktop/safebridge/escalate` — Urgent human-care escalation interrupting nonessential desktop tasks & pausing timers
 - `POST /api/desktop/safebridge/resolve` — Clear active escalation lock when safe to resume
@@ -62,17 +64,19 @@ This integration contract is the single reference for connecting **Manish's AI E
 
 ---
 
-## 3. Manish (AI Engine — Port `8002`) Integration
+## 3. Manish (`ai_engine/`) Integration
 
-### Discover Tool Schemas
-`GET http://127.0.0.1:8001/api/desktop/tools` returns:
+### Discover Tool Schemas or Call In-Process
+Inside the unified server (`main.py`), if `ai_engine/main.py` defines `bind_desktop_engine(engine, task_manager)`, `main.py` passes the live Python `DesktopAutomationEngine` and `ConversationalTaskManager` directly at startup so `ai_engine` can invoke `task_manager.propose_task(...)` in Python without HTTP port calls.
+
+Over relative HTTP (`GET /api/desktop/tools`):
 ```json
 {
   "service": "desktop_agent",
   "version": "0.1.0",
-  "base_url": "http://127.0.0.1:8001",
-  "ai_engine_url": "http://127.0.0.1:8002",
-  "healthcare_url": "http://127.0.0.1:8003",
+  "base_url": "",
+  "ai_engine_url": "/api/ai",
+  "healthcare_url": "/api/healthcare",
   "tools": [
     {
       "name": "desktop_cognitive_offload",
@@ -142,11 +146,12 @@ This integration contract is the single reference for connecting **Manish's AI E
 
 ---
 
-## 4. Ananya (Frontend & Voice UI — Port `5173`) Integration
+## 4. Ananya (`frontend/`) Integration — Relative API Paths
 
 ### JavaScript API Integration Examples (ES Module `fetch`)
+Because `frontend/dist/` is served from the same `http://127.0.0.1:8000` FastAPI process, use empty/relative API base paths:
 ```javascript
-const DESKTOP_API = "http://127.0.0.1:8001";
+const DESKTOP_API = ""; // Relative to http://127.0.0.1:8000
 
 // 1. Conversational task approval/decline/pause/resume (NO checkboxes required)
 export async function respondToTaskByVoice(taskId, utterance, approvalToken = null, approvalId = null) {
@@ -162,7 +167,7 @@ export async function respondToTaskByVoice(taskId, utterance, approvalToken = nu
   return res.json();
 }
 
-// 2. Legacy /direct propose + confirm with compatibility check
+// 2. Direct propose + confirm with compatibility check
 export async function proposeAndConfirm(actionType, target, approved) {
   const propRes = await fetch(`${DESKTOP_API}/api/desktop/propose`, {
     method: "POST",
@@ -235,10 +240,10 @@ export async function pollVoiceEvents(onSpeak) {
 
 ---
 
-## 5. Tarun (Healthcare Backend & SafeBridge — Port `8003`) Integration
+## 5. Tarun (`healthcare/` & SafeBridge) Integration
 
 ### 5.1 Sanitized Activity Bridge (`GET /api/desktop/safebridge/activity`)
-Returns PHI-free wellness metrics (`phi_included: false`): session focus/break adherence, Calm Workspace status, Night Wind-Down status, active reminders, and recent task status counts. Passing `?push=true` performs a best-effort `POST` to `http://127.0.0.1:8003/safebridge/activity`.
+Returns PHI-free wellness metrics (`phi_included: false`): session focus/break adherence, Calm Workspace status, Night Wind-Down status, active reminders, and recent task status counts. When `healthcare` defines `handle_desktop_activity(snapshot)`, passing `?push=true` calls it directly in Python inside the unified process (`mode: "internal_python"`).
 
 ### 5.2 Appointment Reminder (`POST /api/desktop/safebridge/reminder`)
 **Request:**

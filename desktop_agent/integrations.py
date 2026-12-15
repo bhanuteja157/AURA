@@ -88,7 +88,7 @@ def build_ai_tool_definitions(
     return ToolsSchemaResponse(
         service=SERVICE_NAME,
         version=SERVICE_VERSION,
-        base_url=f"http://{settings.host}:{settings.port}",
+        base_url="" if settings.unified_mode else f"http://{settings.host}:{settings.port}",
         ai_engine_url=settings.ai_engine_url,
         healthcare_url=settings.healthcare_url,
         tools=tools,
@@ -126,6 +126,7 @@ class SafeBridgeBridge:
         self._healthcare_transport = healthcare_transport
 
         self._lock = threading.Lock()
+        self._healthcare_handler: Callable[[dict[str, Any]], Any] | None = None
         self._escalation_active = False
         self._escalation_severity: str | None = None
         self._escalation_reason: str | None = None
@@ -335,9 +336,44 @@ class SafeBridgeBridge:
             timestamp=format_utc(utc_now()),
         )
 
+    def set_healthcare_handler(self, handler: Callable[[dict[str, Any]], Any] | None) -> None:
+        """Register an in-process Python callback for unified single-server SafeBridge calls."""
+        with self._lock:
+            self._healthcare_handler = handler
+
     def push_activity_to_healthcare(self, snapshot: SafeBridgeActivityResponse) -> dict[str, Any]:
-        """Attempt best-effort HTTP POST to Tarun's Healthcare/SafeBridge backend (port 8003)."""
-        target_url = f"{self._settings.healthcare_url.rstrip('/')}/safebridge/activity"
+        """Deliver PHI-free activity snapshot via internal Python call first, or HTTP fallback."""
+        with self._lock:
+            internal_handler = self._healthcare_handler
+
+        if internal_handler is not None:
+            try:
+                result = internal_handler(snapshot.model_dump())
+                return {
+                    "delivered": True,
+                    "mode": "internal_python",
+                    "status_code": 200,
+                    "result": result,
+                }
+            except Exception as exc:
+                return {
+                    "delivered": False,
+                    "mode": "internal_python",
+                    "status_code": 500,
+                    "note": f"Internal healthcare handler error ({exc})",
+                }
+
+        base_url = self._settings.healthcare_url.strip()
+        if not base_url.startswith(("http://", "https://")) and self._healthcare_transport is None:
+            return {
+                "delivered": False,
+                "mode": "internal_unavailable",
+                "status_code": None,
+                "target_url": f"{base_url.rstrip('/')}/safebridge/activity",
+                "note": "Healthcare module is not mounted in the unified server.",
+            }
+
+        target_url = f"{base_url.rstrip('/')}/safebridge/activity"
         try:
             client_kwargs: dict[str, Any] = {"timeout": 2.0}
             if self._healthcare_transport is not None:
@@ -346,12 +382,14 @@ class SafeBridgeBridge:
                 resp = client.post(target_url, json=snapshot.model_dump())
             return {
                 "delivered": resp.status_code < 400,
+                "mode": "http",
                 "status_code": resp.status_code,
                 "target_url": target_url,
             }
         except Exception as exc:
             return {
                 "delivered": False,
+                "mode": "http",
                 "status_code": None,
                 "target_url": target_url,
                 "note": f"Healthcare backend unreachable ({exc})",
