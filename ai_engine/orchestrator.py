@@ -1,8 +1,9 @@
-"""Central AI orchestrator linking Gemini, mentoring, screenings, desktop tasks, and healthcare."""
+"""Central AI orchestrator linking Gemini, adaptive mentoring, multi-intent, voice permissions, and healthcare."""
 
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -19,12 +20,14 @@ from ai_engine.gemini_client import GeminiClient
 from ai_engine.memory import AnonymousSession, AnonymousSessionMemory
 from ai_engine.personalization import (
     LOCALIZED_MESSAGES,
+    adapt_communication_style,
+    classify_permission_utterance,
     detect_bace_barriers,
     detect_language,
-    infer_disc_communication_style,
+    extract_emotional_and_stressor_signals,
+    select_personalized_activity,
 )
 from ai_engine.safety import (
-    crisis_helpline_payload,
     detect_explicit_crisis,
     requests_diagnosis_or_medication,
 )
@@ -36,7 +39,6 @@ from ai_engine.schemas import (
     RespondRequest,
     RespondResponse,
     SafeBridgeReferralPayload,
-    ScreeningProgress,
     WaitMentoringRequest,
     WaitMentoringResponse,
 )
@@ -69,11 +71,6 @@ ALL_18_DESKTOP_ACTIONS: tuple[str, ...] = (
     "revert_night_winddown",
 )
 
-_TASK_DECISION_RE = re.compile(
-    r"\b(?:yes|yeah|yep|sure|ok|okay|go ahead|please do|do it|sounds good|approve|no|nope|decline|skip|pause|hold on|resume|continue|cancel|stop)\b",
-    re.IGNORECASE,
-)
-
 _WAITING_STAGES: tuple[tuple[str, str, list[str]], ...] = (
     (
         "arrival_check_in",
@@ -82,29 +79,58 @@ _WAITING_STAGES: tuple[tuple[str, str, list[str]], ...] = (
     ),
     (
         "calming_breath",
-        "Waiting rooms can feel tense. Let's try 3 slow breaths together: in for 4 seconds, out for 6 seconds.",
-        ["Would it help to mute noisy tabs or jot a quick note while you wait?"],
+        "Waiting rooms can feel tense. Let's take two slow breaths together: in for 4 seconds, out for 6 seconds.",
+        ["Would it help to clear distracting tabs or save a short note while you wait?"],
     ),
     (
         "barrier_support",
-        "If anything feels confusing or intimidating about the visit, you can speak in your preferred language and ask questions anytime.",
-        ["Is there anything making this appointment feel stressful—like cost, privacy, or uncertainty?"],
+        "If anything feels confusing or intimidating about the visit, you can speak in your own language and ask questions anytime.",
+        ["Is there anything making this visit feel stressful—like cost, privacy, or uncertainty?"],
     ),
     (
         "doctor_prep",
-        "Let's prepare 2 brief points you can share easily when called: 1) how your sleep and stress felt this week, and 2) what support feels most helpful.",
-        ["Would you like me to save a calm prep note for your session?"],
+        "Let's keep 2 simple points ready: how your sleep and stress felt this week, and what support helps most.",
+        ["Would you like me to save a brief prep note for your session?"],
     ),
     (
         "handoff_ready",
-        "You're ready whenever your name is called. Keep your points simple, take your time, and ask for clarification anytime.",
-        ["Ready to review your brief summary together?"],
+        "You're ready whenever you're called. Take your time, share your top two points, and ask for clarification anytime.",
+        ["Ready to preview your 1-page clinical summary together?"],
     ),
 )
+
+_HEALTHCARE_TRIGGER_RE = re.compile(
+    r"(?:\b(?:find\s+(?:a\s+|an\s+|affordable\s+)?(?:hospital|clinic)|show\s+(?:hospitals|providers)|low[- ]cost\s+clinic|affordable\s+(?:hospital|clinic)|nearby\s+clinic|mental\s+health\s+clinic|book\s+appointment|schedule\s+appointment|simulate\s+appointment|book\s+(?:nimhans|ihbas|sangath)|daily\s+check-?in|record\s+check-?in|log\s+check-?in|handoff|doctor\s+summary|next\s+safebridge|safebridge\s+activity|waiting\s+plan)\b|hospital\s+dikhao)",
+    re.I,
+)
+_ACADEMIC_RE = re.compile(
+    r"(?:\b(?:assignment|homework|exam|exams|study|syllabus|thesis|lab|deadline|backlog|class|classes|notes|schedule)\b|पढ़ाई|परीक्षा|పరీక్ష|ಪರೀಕ್ಷೆ|தேர்வு)",
+    re.I,
+)
+_FOLLOWUP_RE = re.compile(
+    r"^(?:what about|how about|and (?:tonight|tomorrow|sleep|exams?|that)?|another (?:one|tip|idea)|something else|more tips?|why\??|didn't help|already tried|tell me more|continue\??|next\??)\b",
+    re.I,
+)
+_URL_CLEAN_RE = re.compile(r"/api/[^\s]+")
+_BRACKET_TAG_RE = re.compile(r"\[[^\]]+\]\s*")
+
+_CLARIFICATION_PROMPTS: dict[str, str] = {
+    "desktop_app": "Which app would you like me to open—Calculator, Notepad, File Explorer, Chrome, or VS Code?",
+    "timer_action": "Would you like me to start a 5-minute break, pause the timer, resume, or cancel it?",
+    "general_action": "Just to make sure I help the right way—do you want support talking through stress, organizing a task on your desktop, or finding care options?",
+}
 
 
 def _utc_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _to_voice_friendly(text: str) -> str:
+    """Format spoken voice output smoothly without raw API URLs, brackets, or clutter."""
+    cleaned = _BRACKET_TAG_RE.sub("", text)
+    cleaned = _URL_CLEAN_RE.sub("the download button on screen", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
 
 
 def _extract_desktop_intent(user_text: str) -> tuple[str, str | None, dict[str, Any], str] | None:
@@ -114,7 +140,7 @@ def _extract_desktop_intent(user_text: str) -> tuple[str, str | None, dict[str, 
     if any(k in t for k in ("restore calm", "bring back windows", "restore minimized windows", "restore my windows")):
         return "calm_restore", None, {}, "Restore windows minimized during Calm Workspace"
 
-    if any(k in t for k in ("calm workspace", "minimize distractions", "distracting apps", "clear distractions", "too many tabs")):
+    if any(k in t for k in ("calm workspace", "calm my workspace", "minimize distractions", "distracting apps", "clear distractions", "too many tabs", "distracting tabs")):
         return "calm_minimize", None, {}, "Minimize distracting windows while preserving unsaved work"
 
     if any(k in t for k in ("revert wind down", "revert night", "restore brightness")):
@@ -123,7 +149,9 @@ def _extract_desktop_intent(user_text: str) -> tuple[str, str | None, dict[str, 
     if any(k in t for k in ("night wind down", "wind down", "dim screen", "lower brightness", "bedtime mode")):
         return "night_winddown", None, {"target_brightness": 30, "minimize_distractions": True}, "Apply reversible Night Wind-Down"
 
-    if any(k in t for k in ("offload", "assignment", "homework", "15-minute", "15 minute", "break down my work", "overwhelmed with tasks", "overwhelmed with study")):
+    if any(k in t for k in ("offload", "15-minute", "15 minute", "break down my work", "overwhelmed with tasks", "overwhelmed with study")) or (
+        "assignment" in t and any(v in t for v in ("break", "chunk", "plan", "organize", "help", "overwhelmed"))
+    ):
         folder = "desktop" if "desktop" in t else ("downloads" if "downloads" in t else "documents")
         return "cognitive_offload", folder, {}, f"Review '{folder}' read-only and create a 15-minute study plan"
 
@@ -149,7 +177,7 @@ def _extract_desktop_intent(user_text: str) -> tuple[str, str | None, dict[str, 
         folder = "downloads" if "downloads" in t else ("desktop" if "desktop" in t else "documents")
         return "inspect_folder", folder, {}, f"Inspect approved folder '{folder}'"
 
-    if "open " in t:
+    if "open " in t or t in ("calculator", "calc", "notepad", "explorer", "chrome", "vscode", "vs code"):
         for app_key, aliases in (
             ("calculator", ("calculator", "calc")),
             ("notepad", ("notepad",)),
@@ -160,7 +188,11 @@ def _extract_desktop_intent(user_text: str) -> tuple[str, str | None, dict[str, 
             if any(a in t for a in aliases):
                 return "open_app", app_key, {}, f"Open {app_key}"
 
-        url_match = re.search(r"(https?://[^\s]+|\b(?:khanacademy\.org|wikipedia\.org|988lifeline\.org|nimhans\.ac\.in|who\.int|docs\.python\.org)\b[^\s]*)", user_text, re.I)
+        url_match = re.search(
+            r"(https?://[^\s]+|\b(?:khanacademy\.org|wikipedia\.org|988lifeline\.org|nimhans\.ac\.in|who\.int|docs\.python\.org)\b[^\s]*)",
+            user_text,
+            re.I,
+        )
         if url_match:
             url = url_match.group(1)
             return "open_website", url, {}, f"Open approved website {url}"
@@ -168,8 +200,22 @@ def _extract_desktop_intent(user_text: str) -> tuple[str, str | None, dict[str, 
     return None
 
 
+def _detect_ambiguous_request(user_text: str, desktop_match: Any, has_healthcare: bool) -> str | None:
+    """Identify underspecified requests that need clarification instead of guessing."""
+    t = user_text.strip().lower()
+    if desktop_match is not None or has_healthcare:
+        return None
+    if re.fullmatch(r"(?:open|launch|start)\s*(?:it|this|that|app|an app|something|please)?\.?", t):
+        return "desktop_app"
+    if re.search(r"\b(?:change|adjust|do something with)\s+(?:the\s+)?(?:timer|break)\b", t):
+        return "timer_action"
+    if re.fullmatch(r"(?:do that|fix it|help with that|handle this|do something)\.?", t):
+        return "general_action"
+    return None
+
+
 class AURAOrchestrator:
-    """Coordinates Gemini, screenings, personalization, desktop tasks, timers, and SafeBridge."""
+    """Coordinates Gemini, adaptive screenings, personalization, multi-intent desktop/healthcare, and SafeBridge."""
 
     def __init__(
         self,
@@ -189,16 +235,13 @@ class AURAOrchestrator:
         self.healthcare_bridge = healthcare_bridge
 
     def bind_desktop(self, engine: Any, task_manager: Any) -> None:
-        """Attach in-process DesktopAutomationEngine and ConversationalTaskManager."""
         self.desktop_engine = engine
         self.task_manager = task_manager
 
     def bind_healthcare_referral(self, handler: Callable[[dict[str, Any]], dict[str, Any]] | None) -> None:
-        """Attach optional in-process healthcare referral callback from Tarun's module."""
         self.healthcare_referral_handler = handler
 
     def bind_healthcare_bridge(self, bridge: dict[str, Any] | None) -> None:
-        """Attach full in-process healthcare/SafeBridge bridge functions."""
         self.healthcare_bridge = bridge
 
     def _propose_desktop_action(
@@ -266,13 +309,31 @@ class AURAOrchestrator:
         user_text: str,
         language: LanguageCode,
     ) -> RespondResponse | None:
-        """Handle natural yes/no/pause/resume/cancel replies to a pending desktop task."""
+        """Strictly validate conversational yes/no/pause/resume without guessing from ambiguous speech."""
         if not session.pending_desktop_task_id or self.task_manager is None:
             return None
-        if not _TASK_DECISION_RE.search(user_text):
+
+        # Language switch correction ("no, speak telugu") or explicit replacement desktop command takes precedence.
+        lowered = user_text.lower()
+        if re.search(r"\b(?:no|actually)\s*,?\s*(?:speak|in|switch to)\s+(?:english|hindi|telugu|kannada|tamil)\b", lowered):
+            return None
+        if re.search(r"\b(?:no|instead|actually)\b", lowered) and _extract_desktop_intent(user_text) is not None:
+            try:
+                from desktop_agent.schemas import TaskRespondRequest
+
+                self.task_manager.respond_to_task(
+                    session.pending_desktop_task_id,
+                    TaskRespondRequest(decision="cancel", utterance="Replaced by user correction"),
+                )
+            except Exception:
+                pass
+            session.pending_desktop_task_id = None
+            session.pending_approval_token = None
             return None
 
-        from desktop_agent.schemas import TaskRespondRequest
+        decision = classify_permission_utterance(user_text)
+        if decision == "unrelated":
+            return None
 
         try:
             task = self.task_manager.get_task(session.pending_desktop_task_id)
@@ -281,9 +342,51 @@ class AURAOrchestrator:
                 session.pending_approval_token = None
                 return None
 
+            if decision == "ambiguous":
+                clarify = (
+                    f"Just to be completely certain before acting on your screen: "
+                    f"should I go ahead with '{task.human_summary}', or cancel it?"
+                )
+                self.memory.append_turn(session.session_id, user_text=user_text, reply_text=clarify)
+                return RespondResponse(
+                    session_id=session.session_id,
+                    reply_text=clarify,
+                    voice_text=_to_voice_friendly(clarify),
+                    language=language,
+                    intent="permission_clarification_needed",
+                    detected_intents=["desktop_request", "clarification_needed"],
+                    clarification_needed=True,
+                    risk_level="low",
+                    disc_style=session.disc_style,
+                    bace_barriers=list(session.bace_barriers),
+                    emotional_concerns=list(session.emotional_concerns),
+                    practical_stressors=list(session.practical_stressors),
+                    desktop_task=DesktopTaskSummary(
+                        task_id=task.task_id,
+                        proposal_id=task.proposal_id,
+                        approval_id=task.approval_id,
+                        approval_token=task.approval_token,
+                        state=task.state.value,
+                        requires_approval=True,
+                        human_summary=task.human_summary,
+                        voice_prompt=clarify,
+                    ),
+                    model=self.gemini.model,
+                    timestamp=_utc_iso(),
+                )
+
+            from desktop_agent.schemas import TaskRespondRequest
+
+            mapped_decision = {
+                "approve": "approve",
+                "reject": "decline",
+                "pause": "pause",
+                "resume": "resume",
+            }[decision]
             updated = self.task_manager.respond_to_task(
                 session.pending_desktop_task_id,
                 TaskRespondRequest(
+                    decision=mapped_decision,  # type: ignore[arg-type]
                     utterance=user_text,
                     approval_token=session.pending_approval_token,
                 ),
@@ -300,12 +403,15 @@ class AURAOrchestrator:
         return RespondResponse(
             session_id=session.session_id,
             reply_text=reply,
-            voice_text=reply,
+            voice_text=_to_voice_friendly(reply),
             language=language,
             intent=f"desktop_task_{updated.state.value}",
+            detected_intents=["desktop_request"],
             risk_level="low",
             disc_style=session.disc_style,
             bace_barriers=list(session.bace_barriers),
+            emotional_concerns=list(session.emotional_concerns),
+            practical_stressors=list(session.practical_stressors),
             desktop_task=DesktopTaskSummary(
                 task_id=updated.task_id,
                 proposal_id=updated.proposal_id,
@@ -318,6 +424,28 @@ class AURAOrchestrator:
             model=self.gemini.model,
             timestamp=_utc_iso(),
         )
+
+    def _resolve_pending_clarification(
+        self,
+        session: AnonymousSession,
+        user_text: str,
+    ) -> str:
+        """Merge user's short follow-up answer with a pending clarification prompt cleanly."""
+        pending = session.clarification_pending
+        if not pending:
+            return user_text
+        session.clarification_pending = None
+        kind = pending.get("kind")
+        lowered = user_text.strip().lower()
+        if kind == "desktop_app" and any(k in lowered for k in ("calculator", "calc", "notepad", "explorer", "chrome", "vscode", "vs code")):
+            return f"open {lowered}"
+        if kind == "timer_action":
+            if any(k in lowered for k in ("start", "break", "5")):
+                return "start a 5 minute break"
+            if any(k in lowered for k in ("pause", "resume", "cancel", "stop")):
+                word = next(w for w in ("pause", "resume", "cancel", "stop") if w in lowered)
+                return f"{word} timer"
+        return user_text
 
     def _handle_timer_controls(
         self,
@@ -334,16 +462,12 @@ class AURAOrchestrator:
         status = sm.get_status()
         lowered = user_text.lower()
 
-        # 1. If break ended and conversation is paused waiting for patient response, resume now!
         if status.awaiting_patient_response:
             resumed = sm.respond(action="resume_conversation", response_text=user_text)
-            timer_info = resumed.model_dump()
-            # Continue processing user_text cleanly while attaching resumed session info!
-            return timer_info, None
+            return resumed.model_dump(), None
 
-        # 2. Explicit timer commands via voice/text.
         timer_action: str | None = None
-        if re.search(r"\b(?:start|take|begin)\s+(?:a\s+)?(?:\d+[ -]?min(?:ute)?\s+)?break\b|\b5[- ]?minute\s+break\b", lowered):
+        if re.search(r"\b(?:start|take|begin)\s+(?:a\s+)?(?:\d+[ -]?min(?:ute)?\s+)?break\b|\b5[- ]?minute\s+break\b|\bromba\s+.*5\s+minute\s+break\b", lowered):
             timer_action = "start_break"
         elif re.search(r"\bpause\s+(?:the\s+)?(?:timer|break)\b", lowered):
             timer_action = "pause"
@@ -368,18 +492,20 @@ class AURAOrchestrator:
             return updated.model_dump(), RespondResponse(
                 session_id=session.session_id,
                 reply_text=msg,
-                voice_text=msg,
+                voice_text=_to_voice_friendly(msg),
                 language=language,
                 intent=f"session_timer_{timer_action}",
+                detected_intents=["timer_control"],
                 risk_level="low",
                 disc_style=session.disc_style,
                 bace_barriers=list(session.bace_barriers),
+                emotional_concerns=list(session.emotional_concerns),
+                practical_stressors=list(session.practical_stressors),
                 session_timer=updated.model_dump(),
                 model=self.gemini.model,
                 timestamp=_utc_iso(),
             )
 
-        # 3. Auto-start session tracking on first interaction if idle.
         if status.state == "idle":
             rec_min = int(context.get("recommend_break_after_minutes", DEFAULT_BREAK_RECOMMEND_MINUTES))
             rec_min = max(MIN_BREAK_RECOMMEND_MINUTES, min(MAX_BREAK_RECOMMEND_MINUTES, rec_min))
@@ -392,132 +518,187 @@ class AURAOrchestrator:
         return status.model_dump(), None
 
     def handle_turn(self, request: RespondRequest) -> RespondResponse:
-        """Process one anonymous multilingual chat/voice turn end-to-end."""
+        """Process one natural, multilingual, context-aware conversation turn."""
+        t_start = time.perf_counter()
         session = self.memory.get_or_create(request.session_id)
-        language = detect_language(request.user_text, request.language)
+        resolved_text = self._resolve_pending_clarification(session, request.user_text)
+
+        language = detect_language(
+            resolved_text,
+            request.language,
+            prior_language=session.language,
+        )
         session.language = language
-        session.disc_style = infer_disc_communication_style(request.user_text, session.disc_style)
-        session.bace_barriers, barrier_tips = detect_bace_barriers(
-            request.user_text, session.bace_barriers
+
+        next_style, next_verbosity, style_note = adapt_communication_style(
+            resolved_text,
+            prior_style=session.disc_style,
+            prior_verbosity=session.preferred_verbosity,
+        )
+        session.disc_style = next_style
+        session.preferred_verbosity = next_verbosity
+        if style_note and style_note not in session.style_feedback_notes:
+            session.style_feedback_notes.append(style_note)
+
+        session.bace_barriers, barrier_tips = detect_bace_barriers(resolved_text, session.bace_barriers)
+        session.emotional_concerns, session.practical_stressors = extract_emotional_and_stressor_signals(
+            resolved_text, session.emotional_concerns, session.practical_stressors
         )
 
-        # 1. Explicit Crisis Escalation (never inferred solely from screening score totals!)
-        if detect_explicit_crisis(request.user_text):
-            return self._trigger_crisis_response(session, request.user_text, language)
+        # 1. Explicit Crisis Escalation (never inferred solely from screening score totals)
+        if detect_explicit_crisis(resolved_text):
+            return self._trigger_crisis_response(session, resolved_text, language)
 
         # 2. Anti-diagnosis / anti-prescribing guardrail
-        if requests_diagnosis_or_medication(request.user_text):
+        if requests_diagnosis_or_medication(resolved_text):
             reply = LOCALIZED_MESSAGES["non_diagnostic_boundary"][language]
             self.memory.append_turn(session.session_id, user_text=request.user_text, reply_text=reply)
             return RespondResponse(
                 session_id=session.session_id,
                 reply_text=reply,
-                voice_text=reply,
+                voice_text=_to_voice_friendly(reply),
                 language=language,
                 intent="clinical_boundary",
+                detected_intents=["clinical_boundary"],
                 risk_level="low",
                 disc_style=session.disc_style,
                 bace_barriers=list(session.bace_barriers),
+                emotional_concerns=list(session.emotional_concerns),
+                practical_stressors=list(session.practical_stressors),
+                latency_ms=round((time.perf_counter() - t_start) * 1000.0, 2),
                 model=self.gemini.model,
                 timestamp=_utc_iso(),
             )
 
-        # 3. Check conversational approval/pause/cancel for an existing pending desktop task
-        pending_reply = self._maybe_handle_pending_desktop_reply(session, request.user_text, language)
+        # 3. Conversational yes/no/pause/resume approval for open desktop tasks (with strict ambiguity guard)
+        pending_reply = self._maybe_handle_pending_desktop_reply(session, resolved_text, language)
         if pending_reply is not None:
+            pending_reply.latency_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
             return pending_reply
 
-        # 4. Intelligent session tracking & 5-min break timer integration
-        timer_info, timer_reply = self._handle_timer_controls(
-            session, request.user_text, request.context, language
-        )
+        # 4. Intelligent session tracking & 5-min break timer controls
+        timer_info, timer_reply = self._handle_timer_controls(session, resolved_text, request.context, language)
         if timer_reply is not None:
+            timer_reply.latency_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
             return timer_reply
 
-        # 4b. Connected Healthcare, SafeBridge, Check-in & Handoff PDF integration
+        # 5. Compute structured intents and handle explicit screening / passive frequency replies cleanly.
+        desktop_match = _extract_desktop_intent(resolved_text)
+        has_healthcare_intent = bool(
+            isinstance(request.context.get("checkin"), dict)
+            or request.context.get("patient_approved_handoff") is True
+            or _HEALTHCARE_TRIGGER_RE.search(resolved_text)
+            or (
+                session.latest_safebridge_activity_id
+                and any(p in resolved_text.lower() for p in ("accept activity", "complete activity", "done with activity", "skip activity", "decline activity"))
+            )
+        )
+        has_academic_intent = bool(_ACADEMIC_RE.search(resolved_text))
+        detected_intents = self._collect_detected_intents(
+            resolved_text=resolved_text,
+            desktop_match=desktop_match,
+            has_healthcare=has_healthcare_intent,
+            has_academic=has_academic_intent,
+        )
+
+        # Screening start or passive 0-3 answer (only when not issuing a healthcare/desktop command).
+        screening_resp = self._maybe_handle_screening_turn(
+            session,
+            resolved_text,
+            request.user_text,
+            language,
+            timer_info,
+            allow_passive_answer=not (has_healthcare_intent or desktop_match is not None),
+        )
+        if screening_resp is not None:
+            screening_resp.latency_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+            return screening_resp
+
+        # 6. Multi-intent / Healthcare / SafeBridge / Desktop routing
+
+        # Handle combined Desktop + Healthcare request in one sentence seamlessly!
+        if desktop_match is not None and has_healthcare_intent and self.healthcare_bridge:
+            combo = self._handle_multi_intent_desktop_and_healthcare(
+                session=session,
+                user_text=resolved_text,
+                context=request.context,
+                language=language,
+                timer_info=timer_info,
+                desktop_match=desktop_match,
+                detected_intents=detected_intents,
+            )
+            if combo is not None:
+                combo.latency_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+                return combo
+
+        # Pure or primary Healthcare conversation flow
         hc_reply = self._maybe_handle_healthcare_conversation(
-            session, request.user_text, request.context, language, timer_info
+            session, resolved_text, request.context, language, timer_info, detected_intents=detected_intents
         )
         if hc_reply is not None:
+            hc_reply.latency_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
             return hc_reply
 
-        # 5. Adaptive SafeBridge hospital waiting-room mentoring shortcut
+        # Ambiguity clarification before taking guesses on underspecified commands
+        ambiguity_kind = _detect_ambiguous_request(resolved_text, desktop_match, has_healthcare_intent)
+        if ambiguity_kind is not None:
+            session.clarification_pending = {"kind": ambiguity_kind}
+            clarify_q = _CLARIFICATION_PROMPTS[ambiguity_kind]
+            self.memory.append_turn(session.session_id, user_text=request.user_text, reply_text=clarify_q)
+            return RespondResponse(
+                session_id=session.session_id,
+                reply_text=clarify_q,
+                voice_text=clarify_q,
+                language=language,
+                intent="clarification_needed",
+                detected_intents=["clarification_needed"],
+                clarification_needed=True,
+                next_question=clarify_q,
+                risk_level="low",
+                disc_style=session.disc_style,
+                bace_barriers=list(session.bace_barriers),
+                emotional_concerns=list(session.emotional_concerns),
+                practical_stressors=list(session.practical_stressors),
+                session_timer=timer_info,
+                latency_ms=round((time.perf_counter() - t_start) * 1000.0, 2),
+                model=self.gemini.model,
+                timestamp=_utc_iso(),
+            )
+
+        # SafeBridge waiting-room shortcut
         if request.context.get("waiting_room_mode") or any(
-            k in request.user_text.lower() for k in ("waiting room", "hospital wait", "waiting for the doctor", "waiting to see")
+            k in resolved_text.lower() for k in ("waiting room", "hospital wait", "waiting for the doctor", "waiting to see")
         ):
             wm = self.waiting_mentoring(
                 WaitMentoringRequest(
                     session_id=session.session_id,
                     minutes_waiting=int(request.context.get("minutes_waiting", 5)),
-                    user_text=request.user_text,
+                    user_text=resolved_text,
                     language=language,
                 )
             )
+            self.memory.append_turn(session.session_id, user_text=request.user_text, reply_text=wm.reply_text)
             return RespondResponse(
                 session_id=session.session_id,
                 reply_text=wm.reply_text,
                 voice_text=wm.voice_text,
                 language=language,
-                intent="waiting_period_mentoring",
+                intent="waiting_mentoring",
+                detected_intents=detected_intents or ["healthcare_request"],
                 risk_level="low",
                 next_question=wm.next_question,
                 disc_style=session.disc_style,
                 bace_barriers=wm.bace_barriers,
-                session_timer=timer_info,
+                emotional_concerns=list(session.emotional_concerns),
+                practical_stressors=list(session.practical_stressors),
                 safebridge=wm.safebridge,
+                healthcare_data=wm.healthcare_data,
+                latency_ms=round((time.perf_counter() - t_start) * 1000.0, 2),
                 model=self.gemini.model,
                 timestamp=_utc_iso(),
             )
 
-        # 6. Optional PHQ-9 / GAD-7 Screening Flow (one question at a time)
-        lowered = request.user_text.lower()
-        if any(k in lowered for k in ("start phq", "phq-9", "phq9")):
-            session.screening = start_screening_state("phq9")
-            prompt = format_screening_prompt(session.screening, language)
-            reply = f"Of course—this brief optional check-in is purely for reflection, not a diagnosis. {prompt}"
-            self.memory.append_turn(session.session_id, user_text=request.user_text, reply_text=reply)
-            return RespondResponse(
-                session_id=session.session_id,
-                reply_text=reply,
-                voice_text=reply,
-                language=language,
-                intent="screening_phq9",
-                risk_level="low",
-                next_question=session.screening.current_question,
-                disc_style=session.disc_style,
-                bace_barriers=list(session.bace_barriers),
-                screening=session.screening,
-                session_timer=timer_info,
-                model=self.gemini.model,
-                timestamp=_utc_iso(),
-            )
-        if any(k in lowered for k in ("start gad", "gad-7", "gad7")):
-            session.screening = start_screening_state("gad7")
-            prompt = format_screening_prompt(session.screening, language)
-            reply = f"Of course—this brief optional check-in is purely for reflection, not a diagnosis. {prompt}"
-            self.memory.append_turn(session.session_id, user_text=request.user_text, reply_text=reply)
-            return RespondResponse(
-                session_id=session.session_id,
-                reply_text=reply,
-                voice_text=reply,
-                language=language,
-                intent="screening_gad7",
-                risk_level="low",
-                next_question=session.screening.current_question,
-                disc_style=session.disc_style,
-                bace_barriers=list(session.bace_barriers),
-                screening=session.screening,
-                session_timer=timer_info,
-                model=self.gemini.model,
-                timestamp=_utc_iso(),
-            )
-        if session.screening and session.screening.active:
-            score_val = parse_screening_answer(request.user_text)
-            if score_val is not None:
-                return self._advance_screening(session, score_val, request.user_text, language, timer_info)
-
-        # 7. Check for explicit desktop automation request (propose only, never bypass consent!)
-        desktop_match = _extract_desktop_intent(request.user_text)
+        # Desktop proposal if explicitly matched
         desktop_summary: DesktopTaskSummary | None = None
         suggested_actions: list[dict[str, Any]] = []
         if desktop_match is not None:
@@ -530,18 +711,22 @@ class AURAOrchestrator:
                 goal=a_goal,
             )
 
-        # 8. Call Gemini 4 Hydrogen (if API key configured) or structured empathetic fallback
+        # Gemini 4 Hydrogen inference with graceful fallback metadata
+        recent_summary = session.active_topic or (session.messages[-1]["text"][:100] if session.messages else None)
         gemini_turn, interaction_id, gemini_used = self.gemini.generate_turn(
-            user_text=request.user_text,
+            user_text=resolved_text,
             language=language,
             disc_style=session.disc_style,
             bace_barriers=session.bace_barriers,
             available_desktop_actions=list(ALL_18_DESKTOP_ACTIONS),
             context=request.context,
             previous_interaction_id=session.previous_interaction_id,
+            emotional_concerns=session.emotional_concerns,
+            practical_stressors=session.practical_stressors,
+            verbosity=session.preferred_verbosity,
+            recent_summary=recent_summary,
         )
 
-        # If Gemini recommended one of the 18 safe actions and we haven't created one yet, propose safely.
         if (
             gemini_turn is not None
             and desktop_summary is None
@@ -555,27 +740,29 @@ class AURAOrchestrator:
                 goal=f"AI suggested {gemini_turn.recommended_desktop_action}",
             )
 
-        # Build fallback reply if Gemini isn't configured or offline
+        personalized_act: str | None = None
         if gemini_turn is not None:
             reply = gemini_turn.reply_text
             intent = gemini_turn.intent
             follow_up = gemini_turn.follow_up_question
         else:
-            reply, intent, follow_up = self._local_empathetic_reply(
+            reply, intent, follow_up, personalized_act = self._local_empathetic_reply(
                 session=session,
-                user_text=request.user_text,
+                user_text=resolved_text,
                 language=language,
                 barrier_tips=barrier_tips,
                 desktop_summary=desktop_summary,
+                style_note=style_note,
+                context=request.context,
             )
 
-        # Automatic break suggestion after 30-45 minutes active duration
+        # Break recommendation after 30-45 minutes active duration
         break_suggested = bool(
             (timer_info and timer_info.get("break_recommended"))
             or float(request.context.get("active_minutes", 0)) >= MIN_BREAK_RECOMMEND_MINUTES
         )
         if break_suggested and "break" not in reply.lower():
-            break_note = "You've been focusing steadily for over 30 minutes—would you like to start a calm 5-minute break timer?"
+            break_note = "You've been focusing for over 30 minutes—would you like to start a calm 5-minute break timer?"
             reply = f"{reply} {break_note}"
             if not follow_up:
                 follow_up = break_note
@@ -583,6 +770,8 @@ class AURAOrchestrator:
         if desktop_summary is not None and desktop_summary.voice_prompt and desktop_summary.voice_prompt not in reply:
             reply = f"{reply} {desktop_summary.voice_prompt}"
 
+        session.last_user_intent = intent
+        self._update_active_topic(session, resolved_text, intent)
         self.memory.append_turn(
             session.session_id,
             user_text=request.user_text,
@@ -593,21 +782,154 @@ class AURAOrchestrator:
         return RespondResponse(
             session_id=session.session_id,
             reply_text=reply,
-            voice_text=reply,
+            voice_text=_to_voice_friendly(reply),
             language=language,
             intent=intent,
+            detected_intents=detected_intents or [intent],
             risk_level="low",
             suggested_actions=suggested_actions,
             next_question=follow_up,
             disc_style=session.disc_style,
             bace_barriers=list(session.bace_barriers),
+            emotional_concerns=list(session.emotional_concerns),
+            practical_stressors=list(session.practical_stressors),
+            personalized_activity=personalized_act,
             screening=session.screening,
             desktop_task=desktop_summary,
             session_timer=timer_info,
             gemini_used=gemini_used,
+            fallback_reason=None if gemini_used else self.gemini.last_fallback_reason,
+            latency_ms=round((time.perf_counter() - t_start) * 1000.0, 2),
             model=self.gemini.model,
             timestamp=_utc_iso(),
         )
+
+    def _collect_detected_intents(
+        self,
+        *,
+        resolved_text: str,
+        desktop_match: Any,
+        has_healthcare: bool,
+        has_academic: bool,
+    ) -> list[str]:
+        intents: list[str] = []
+        if any(tag in ("anxiety_worry", "overwhelm", "low_mood_sadness", "exhaustion_fatigue", "sleep_distress") for tag in extract_emotional_and_stressor_signals(resolved_text)[0]):
+            intents.append("emotional_support")
+        if has_academic:
+            intents.append("academic_assistance")
+        if desktop_match is not None:
+            intents.append("desktop_request")
+        if has_healthcare:
+            intents.append("healthcare_request")
+        if not intents:
+            intents.append("general_conversation")
+        return intents
+
+    def _update_active_topic(self, session: AnonymousSession, user_text: str, intent: str) -> None:
+        lowered = user_text.lower()
+        if any(w in lowered for w in ("sleep", "insomnia", "night", "नींद", "నిద్ర", "ನಿದ್ರೆ", "தூக்கம்")):
+            session.active_topic = "sleep"
+        elif _ACADEMIC_RE.search(lowered):
+            session.active_topic = "academics"
+        elif any(w in lowered for w in ("hospital", "clinic", "appointment", "nimhans", "ihbas")):
+            session.active_topic = "healthcare"
+        elif intent == "stress_guidance" or "overwhelm" in session.emotional_concerns:
+            session.active_topic = "stress"
+
+    def _maybe_handle_screening_turn(
+        self,
+        session: AnonymousSession,
+        resolved_text: str,
+        raw_user_text: str,
+        language: LanguageCode,
+        timer_info: dict[str, Any] | None,
+        *,
+        allow_passive_answer: bool = True,
+    ) -> RespondResponse | None:
+        lowered = resolved_text.lower()
+        for phrase_group, inst in (
+            (("start phq", "phq-9", "phq9"), "phq9"),
+            (("start gad", "gad-7", "gad7"), "gad7"),
+        ):
+            if any(k in lowered for k in phrase_group):
+                session.screening = start_screening_state(inst)  # type: ignore[arg-type]
+                prompt = format_screening_prompt(session.screening, language)
+                reply = f"Of course—this optional check-in is only for self-reflection, not a diagnosis. {prompt}"
+                self.memory.append_turn(session.session_id, user_text=raw_user_text, reply_text=reply)
+                return RespondResponse(
+                    session_id=session.session_id,
+                    reply_text=reply,
+                    voice_text=_to_voice_friendly(reply),
+                    language=language,
+                    intent=f"screening_{inst}",
+                    detected_intents=["emotional_support"],
+                    risk_level="low",
+                    next_question=session.screening.current_question,
+                    disc_style=session.disc_style,
+                    bace_barriers=list(session.bace_barriers),
+                    emotional_concerns=list(session.emotional_concerns),
+                    practical_stressors=list(session.practical_stressors),
+                    screening=session.screening,
+                    session_timer=timer_info,
+                    model=self.gemini.model,
+                    timestamp=_utc_iso(),
+                )
+
+        if allow_passive_answer and session.screening and session.screening.active:
+            score_val = parse_screening_answer(resolved_text)
+            if score_val is not None:
+                return self._advance_screening(session, score_val, raw_user_text, language, timer_info)
+        return None
+
+    def _handle_multi_intent_desktop_and_healthcare(
+        self,
+        *,
+        session: AnonymousSession,
+        user_text: str,
+        context: dict[str, Any],
+        language: LanguageCode,
+        timer_info: dict[str, Any] | None,
+        desktop_match: tuple[str, str | None, dict[str, Any], str],
+        detected_intents: list[str],
+    ) -> RespondResponse | None:
+        """Fulfill a sentence combining e.g. emotional stress + desktop workspace + clinic search."""
+        a_type, a_target, a_params, a_goal = desktop_match
+        desktop_summary, suggested_actions = self._propose_desktop_action(
+            session=session,
+            action_type=a_type,
+            target=a_target,
+            params=a_params,
+            goal=a_goal,
+        )
+
+        hc_resp = self._maybe_handle_healthcare_conversation(
+            session,
+            user_text,
+            context,
+            language,
+            timer_info,
+            detected_intents=detected_intents,
+            skip_memory_append=True,
+        )
+        if hc_resp is None:
+            return None
+
+        parts = []
+        if "emotional_support" in detected_intents:
+            parts.append("I hear how much you're balancing right now.")
+        parts.append(hc_resp.reply_text)
+        if desktop_summary.voice_prompt:
+            parts.append(desktop_summary.voice_prompt)
+
+        merged_reply = " ".join(parts)
+        self.memory.append_turn(session.session_id, user_text=user_text, reply_text=merged_reply)
+        hc_resp.reply_text = merged_reply
+        hc_resp.voice_text = _to_voice_friendly(merged_reply)
+        hc_resp.intent = "multi_intent"
+        hc_resp.detected_intents = detected_intents
+        hc_resp.desktop_task = desktop_summary
+        hc_resp.suggested_actions = suggested_actions
+        return hc_resp
 
     def _trigger_crisis_response(
         self,
@@ -615,7 +937,6 @@ class AURAOrchestrator:
         user_text: str,
         language: LanguageCode,
     ) -> RespondResponse:
-        """Escalate urgent distress to Tele-MANAS 14416 & 112 and interrupt desktop tasks."""
         msg = LOCALIZED_MESSAGES["crisis_support"][language]
         interrupted = False
 
@@ -655,12 +976,15 @@ class AURAOrchestrator:
         return RespondResponse(
             session_id=session.session_id,
             reply_text=msg,
-            voice_text=msg,
+            voice_text=_to_voice_friendly(msg),
             language=language,
             intent="crisis_support",
+            detected_intents=["crisis_support"],
             risk_level="crisis",
             disc_style=session.disc_style,
             bace_barriers=list(session.bace_barriers),
+            emotional_concerns=list(session.emotional_concerns),
+            practical_stressors=list(session.practical_stressors),
             safebridge=SafeBridgeReferralPayload(
                 escalated=True,
                 severity="crisis",
@@ -684,22 +1008,20 @@ class AURAOrchestrator:
         language: LanguageCode,
         timer_info: dict[str, Any] | None,
     ) -> RespondResponse:
-        """Advance PHQ-9/GAD-7 one question at a time without diagnosing or auto-escalating solely on score."""
         assert session.screening is not None
         updated, item9_endorsed = advance_screening_state(session.screening, score_val)
         session.screening = updated
 
-        # Item 9 endorsement of self-harm thoughts warrants compassionate Tele-MANAS 14416/112 support.
         if item9_endorsed:
             return self._trigger_crisis_response(session, raw_text, language)
 
         if updated.completed:
             reply = (
-                f"Thank you for completing the {updated.instrument.upper()} check-in. "
-                f"Your self-reflection total is {updated.total_score}/{updated.max_score} ({updated.severity_band} range). "
-                f"{NON_CLINICAL_BOUNDARY} Would you like stress/sleep tips or help connecting with a counselor?"
+                f"Thank you for finishing that {updated.instrument.upper()} reflection. "
+                f"Your total is {updated.total_score}/{updated.max_score} ({updated.severity_band} range). "
+                f"{NON_CLINICAL_BOUNDARY} Would you like a fresh calming idea or help finding care?"
             )
-            next_q = "Would you like stress/sleep tips or help connecting with a counselor?"
+            next_q = "Would you like a fresh calming idea or help finding care?"
         else:
             prompt = format_screening_prompt(updated, language)
             reply = f"Got it, thank you. {prompt}"
@@ -709,13 +1031,16 @@ class AURAOrchestrator:
         return RespondResponse(
             session_id=session.session_id,
             reply_text=reply,
-            voice_text=reply,
+            voice_text=_to_voice_friendly(reply),
             language=language,
             intent=f"screening_{updated.instrument}",
+            detected_intents=["emotional_support"],
             risk_level="low",
             next_question=next_q,
             disc_style=session.disc_style,
             bace_barriers=list(session.bace_barriers),
+            emotional_concerns=list(session.emotional_concerns),
+            practical_stressors=list(session.practical_stressors),
             screening=updated,
             session_timer=timer_info,
             model=self.gemini.model,
@@ -730,60 +1055,121 @@ class AURAOrchestrator:
         language: LanguageCode,
         barrier_tips: list[str],
         desktop_summary: DesktopTaskSummary | None,
-    ) -> tuple[str, str, str | None]:
-        """Generate personalized local empathetic guidance & one-question-at-a-time intake."""
+        style_note: str | None = None,
+        context: dict[str, Any] | None = None,
+    ) -> tuple[str, str, str | None, str | None]:
+        """Generate natural, context-aware, non-repetitive empathetic voice-friendly replies."""
         lowered = user_text.lower()
         parts: list[str] = []
+        is_followup = bool(_FOLLOWUP_RE.search(lowered)) or len(user_text.split()) <= 4
 
-        if any(w in lowered for w in ("sleep", "insomnia", "can't sleep", "night", "tired", "नींद", "ನಿದ್ರೆ", "నిద్ర", "தூக்கம்")):
+        # Check explicit preference/language correction first
+        if re.search(r"\b(?:speak|switch to|reply in|use)\s+(?:english|hindi|telugu|kannada|tamil)\b", lowered) or re.search(
+            r"\b(?:telugu lo|hindi mein|kannada dalli|tamil la)\b", lowered
+        ):
+            lang_ack = LOCALIZED_MESSAGES["empathy_default"][language]
+            return lang_ack, "language_adapted", None, None
+
+        if style_note and any(w in lowered for w in ("too long", "shorter", "be brief", "slow down", "stop asking", "more detail")):
+            parts.append("Got it—I'll adjust my pace right away.")
+
+        # Resolve incomplete follow-ups smoothly from active session topic without repeating canned lines!
+        is_sleep = any(w in lowered for w in ("sleep", "insomnia", "can't sleep", "night", "tonight", "नींद", "నిద్ర", "ನಿದ್ರೆ", "தூக்கம்")) or (
+            is_followup and session.active_topic == "sleep"
+        )
+        is_stress = any(w in lowered for w in ("stress", "anxious", "overwhelm", "panic", "worried", "exams", "study", "तनाव", "ಒತ್ತಡ", "ఒత్తిడి", "மன அழுத்தம்")) or (
+            is_followup and session.active_topic in ("stress", "academics")
+        )
+
+        want_new_activity = (
+            is_sleep
+            or is_stress
+            or any(w in lowered for w in ("another", "different", "else", "tip", "activity", "idea", "already tried", "didn't help"))
+        )
+
+        act_text: str | None = None
+        if want_new_activity:
+            act_id, act_text = select_personalized_activity(
+                concerns=session.emotional_concerns,
+                stressors=session.practical_stressors,
+                barriers=session.bace_barriers,
+                sleep_hours=float((context or {}).get("sleep_hours")) if (context or {}).get("sleep_hours") is not None else None,
+                mood_score=int((context or {}).get("mood_score")) if (context or {}).get("mood_score") is not None else None,
+                already_recommended=session.recommended_activities,
+                language=language,
+            )
+            session.recommended_activities.append(act_id)
+
+        if is_sleep:
             intent = "sleep_guidance"
-            parts.append(LOCALIZED_MESSAGES["sleep_guidance"][language])
-        elif any(w in lowered for w in ("stress", "anxious", "overwhelm", "panic", "worried", "तनाव", "ಒತ್ತಡ", "ఒత్తిడి", "மன அழுத்தம்")):
+            parts.append(act_text or LOCALIZED_MESSAGES["sleep_guidance"][language])
+        elif is_stress:
             intent = "stress_guidance"
-            parts.append(LOCALIZED_MESSAGES["stress_guidance"][language])
+            if session.turn_count == 0 or not is_followup:
+                parts.append(LOCALIZED_MESSAGES["stress_guidance"][language])
+                if act_text and act_text not in parts[0] and session.preferred_verbosity != "concise":
+                    parts.append(act_text)
+            else:
+                parts.append(act_text or LOCALIZED_MESSAGES["stress_guidance"][language])
         elif desktop_summary is not None:
             intent = "desktop_assistance"
             parts.append(LOCALIZED_MESSAGES["empathy_default"][language])
+        elif act_text:
+            intent = "personalized_mentoring"
+            parts.append(f"Let's try a different calm step: {act_text}")
         else:
             intent = "mentoring_support"
             parts.append(LOCALIZED_MESSAGES["empathy_default"][language])
 
-        if barrier_tips:
+        if barrier_tips and (session.turn_count == 0 or len(parts) == 1):
             parts.append(barrier_tips[0])
 
-        # Record intake progression and pick at most ONE gentle follow-up question.
+        # Record intake step concisely, skipping already-covered topics & stopping if asked.
         follow_up: str | None = None
-        if desktop_summary is None and session.intake_step_index < len(INTAKE_STEPS):
-            step_key, step_prompts = INTAKE_STEPS[session.intake_step_index]
+        stop_asking = any("stop asking" in n.lower() or "fewer follow-up" in n.lower() for n in session.style_feedback_notes)
+        if desktop_summary is None and not is_followup and not stop_asking and session.intake_step_index < len(INTAKE_STEPS):
+            step_key, _ = INTAKE_STEPS[session.intake_step_index]
             if session.turn_count > 0:
                 session.intake_answers[step_key] = user_text[:300]
                 session.intake_step_index += 1
+            while session.intake_step_index < len(INTAKE_STEPS):
+                next_key, _ = INTAKE_STEPS[session.intake_step_index]
+                already_shared = (
+                    (next_key == "sleep_stress" and "sleep_distress" in session.emotional_concerns)
+                    or (next_key == "barriers" and bool(session.bace_barriers))
+                )
+                if not already_shared:
+                    break
+                session.intake_step_index += 1
             if session.intake_step_index < len(INTAKE_STEPS):
-                _, next_prompts = INTAKE_STEPS[session.intake_step_index]
-                follow_up = next_prompts.get(language, next_prompts["en"])
-                if session.disc_style == "D":
-                    parts.append(follow_up)
-                else:
-                    parts.append(f"When you're ready: {follow_up}")
+                next_key, next_prompts = INTAKE_STEPS[session.intake_step_index]
+                candidate_q = next_prompts.get(language, next_prompts["en"])
+                if next_key not in session.asked_followups and candidate_q not in session.asked_followups:
+                    session.asked_followups.append(next_key)
+                    session.asked_followups.append(candidate_q)
+                    follow_up = candidate_q
+                    parts.append(candidate_q if session.disc_style == "D" else f"When you're ready: {candidate_q}")
 
-        return " ".join(parts), intent, follow_up
+        return " ".join(parts), intent, follow_up, act_text
 
     def start_screening(self, session_id: str | None, instrument: str, language: LanguageCode) -> RespondResponse:
         session = self.memory.get_or_create(session_id)
         session.language = language
         session.screening = start_screening_state("gad7" if instrument == "gad7" else "phq9")
         prompt = format_screening_prompt(session.screening, language)
-        reply = f"Let's take this slowly—one question at a time. {NON_CLINICAL_BOUNDARY} {prompt}"
+        reply = f"Let's go slowly—one question at a time. {NON_CLINICAL_BOUNDARY} {prompt}"
         return RespondResponse(
             session_id=session.session_id,
             reply_text=reply,
-            voice_text=reply,
+            voice_text=_to_voice_friendly(reply),
             language=language,
             intent=f"screening_{session.screening.instrument}",
             risk_level="low",
             next_question=session.screening.current_question,
             disc_style=session.disc_style,
             bace_barriers=list(session.bace_barriers),
+            emotional_concerns=list(session.emotional_concerns),
+            practical_stressors=list(session.practical_stressors),
             screening=session.screening,
             model=self.gemini.model,
             timestamp=_utc_iso(),
@@ -798,17 +1184,19 @@ class AURAOrchestrator:
         score_val = parse_screening_answer(answer_text)
         if score_val is None:
             prompt = format_screening_prompt(session.screening, lang)
-            reply = f"I didn't quite catch a 0–3 rating. {prompt}"
+            reply = f"I didn't quite catch a 0 to 3 reply. {prompt}"
             return RespondResponse(
                 session_id=session.session_id,
                 reply_text=reply,
-                voice_text=reply,
+                voice_text=_to_voice_friendly(reply),
                 language=lang,
                 intent=f"screening_{session.screening.instrument}",
                 risk_level="low",
                 next_question=session.screening.current_question,
                 disc_style=session.disc_style,
                 bace_barriers=list(session.bace_barriers),
+                emotional_concerns=list(session.emotional_concerns),
+                practical_stressors=list(session.practical_stressors),
                 screening=session.screening,
                 model=self.gemini.model,
                 timestamp=_utc_iso(),
@@ -822,6 +1210,9 @@ class AURAOrchestrator:
         context: dict[str, Any],
         language: LanguageCode,
         timer_info: dict[str, Any] | None,
+        *,
+        detected_intents: list[str] | None = None,
+        skip_memory_append: bool = False,
     ) -> RespondResponse | None:
         """Route hospital discovery, simulated booking, SafeBridge, check-ins, and handoff PDF."""
         if not self.healthcare_bridge:
@@ -829,8 +1220,31 @@ class AURAOrchestrator:
 
         t = user_text.lower()
 
-        # A. Explicit patient approval for clinical handoff PDF
+        # A. Explicit patient approval for clinical handoff PDF (strict ambiguity check!)
         if any(p in t for p in ("approve handoff", "approve clinical handoff", "generate handoff pdf", "export handoff pdf", "yes generate handoff")) or context.get("patient_approved_handoff") is True:
+            if context.get("patient_approved_handoff") is not True:
+                perm = classify_permission_utterance(user_text)
+                if perm == "ambiguous" or ("approve" in t and "?" in t):
+                    clarify = "Exporting a clinical summary only happens with clear approval. Would you like me to generate the 1-page clinical handoff PDF now, or wait?"
+                    self.memory.append_turn(session.session_id, user_text=user_text, reply_text=clarify)
+                    return RespondResponse(
+                        session_id=session.session_id,
+                        reply_text=clarify,
+                        voice_text=clarify,
+                        language=language,
+                        intent="permission_clarification_needed",
+                        detected_intents=detected_intents or ["healthcare_request", "clarification_needed"],
+                        clarification_needed=True,
+                        risk_level="low",
+                        disc_style=session.disc_style,
+                        bace_barriers=list(session.bace_barriers),
+                        emotional_concerns=list(session.emotional_concerns),
+                        practical_stressors=list(session.practical_stressors),
+                        session_timer=timer_info,
+                        model=self.gemini.model,
+                        timestamp=_utc_iso(),
+                    )
+
             screen_dict: dict[str, str] = {}
             if session.screening and session.screening.completed:
                 screen_dict[session.screening.instrument.upper()] = (
@@ -850,26 +1264,30 @@ class AURAOrchestrator:
             handoff = self.healthcare_bridge["create_clinical_handoff"](payload)
             session.pending_handoff_draft_id = None
             reply = (
-                f"Your one-page clinical handoff PDF ({handoff['pdf_filename']}) is ready with your explicit approval. "
+                f"Your one-page clinical handoff PDF ({handoff['pdf_filename']}) is ready with your approval. "
                 f"You can download it at {handoff['download_url']}."
             )
-            self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
+            if not skip_memory_append:
+                self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
             return RespondResponse(
                 session_id=session.session_id,
                 reply_text=reply,
-                voice_text=reply,
+                voice_text=_to_voice_friendly(reply),
                 language=language,
                 intent="clinical_handoff_pdf",
+                detected_intents=detected_intents or ["healthcare_request"],
                 risk_level="low",
                 disc_style=session.disc_style,
                 bace_barriers=list(session.bace_barriers),
+                emotional_concerns=list(session.emotional_concerns),
+                practical_stressors=list(session.practical_stressors),
                 session_timer=timer_info,
                 healthcare_data=handoff,
                 model=self.gemini.model,
                 timestamp=_utc_iso(),
             )
 
-        # B. Handoff preview (requires subsequent patient approval before PDF generation)
+        # B. Handoff preview
         if any(p in t for p in ("handoff preview", "prepare handoff", "prepare clinical handoff", "doctor summary preview")):
             preview = self.healthcare_bridge["create_handoff_preview"](
                 {
@@ -881,38 +1299,44 @@ class AURAOrchestrator:
             )
             session.pending_handoff_draft_id = preview["draft_id"]
             reply = (
-                f"I've prepared an editable clinical handoff preview ({preview['draft_id']}) summarizing your check-ins and appointment status. "
-                "Nothing will be exported until you explicitly say 'approve handoff' to generate the 1-page PDF."
+                f"I've prepared an editable clinical handoff preview ({preview['draft_id']}) with your check-ins and visit status. "
+                "Nothing is exported until you say 'approve handoff' to generate the 1-page PDF."
             )
-            self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
+            if not skip_memory_append:
+                self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
             return RespondResponse(
                 session_id=session.session_id,
                 reply_text=reply,
-                voice_text=reply,
+                voice_text=_to_voice_friendly(reply),
                 language=language,
                 intent="clinical_handoff_preview",
+                detected_intents=detected_intents or ["healthcare_request"],
                 risk_level="low",
                 next_question="Would you like to approve this handoff and generate the 1-page PDF?",
                 disc_style=session.disc_style,
                 bace_barriers=list(session.bace_barriers),
+                emotional_concerns=list(session.emotional_concerns),
+                practical_stressors=list(session.practical_stressors),
                 session_timer=timer_info,
                 healthcare_data=preview,
                 model=self.gemini.model,
                 timestamp=_utc_iso(),
             )
 
-        # C. Daily wellbeing check-in (via context["checkin"] or conversational phrase)
+        # C. Daily wellbeing check-in
         if isinstance(context.get("checkin"), dict) or any(p in t for p in ("daily check-in", "daily checkin", "log check-in", "record check-in")):
             chk_ctx = dict(context.get("checkin") or {})
             mood_m = re.search(r"\bmood\s*[:=]?\s*(\d{1,2})\b", t)
             sleep_m = re.search(r"\bsleep\s*[:=]?\s*(\d+(?:\.\d+)?)\b", t)
             diff_m = re.search(r"\bdifficulty\s*[:=]?\s*(\d{1,2})\b", t)
             trend = "worsening" if "worsening" in t else ("improving" if "improving" in t else str(chk_ctx.get("difficulty_trend") or "stable"))
+            mood_val = int(chk_ctx.get("mood_score") or (mood_m.group(1) if mood_m else 5))
+            sleep_val = float(chk_ctx.get("sleep_hours") or (sleep_m.group(1) if sleep_m else 6.0))
             checkin_payload = {
                 "session_id": session.session_id,
                 "patient_id": str(chk_ctx.get("patient_id") or context.get("patient_id") or session.session_id),
-                "mood_score": int(chk_ctx.get("mood_score") or (mood_m.group(1) if mood_m else 5)),
-                "sleep_hours": float(chk_ctx.get("sleep_hours") or (sleep_m.group(1) if sleep_m else 6.0)),
+                "mood_score": mood_val,
+                "sleep_hours": sleep_val,
                 "sleep_quality": int(chk_ctx.get("sleep_quality") or 3),
                 "functional_difficulty": int(chk_ctx.get("functional_difficulty") or (diff_m.group(1) if diff_m else 5)),
                 "difficulty_trend": trend,
@@ -922,18 +1346,33 @@ class AURAOrchestrator:
             }
             chk_res = self.healthcare_bridge["record_checkin"](checkin_payload)
             cue = chk_res["progress_tracking"]["conversational_followup_cue"]
-            reply = f"I recorded your daily check-in (total check-ins: {chk_res['progress_tracking']['total_checkins']}). {cue}"
+            act_id, act_tip = select_personalized_activity(
+                concerns=session.emotional_concerns,
+                stressors=session.practical_stressors,
+                barriers=session.bace_barriers,
+                mood_score=mood_val,
+                sleep_hours=sleep_val,
+                already_recommended=session.recommended_activities,
+                language=language,
+            )
+            session.recommended_activities.append(act_id)
+            reply = f"Recorded your check-in ({chk_res['progress_tracking']['total_checkins']} total). {cue} For today: {act_tip}"
             risk = "urgent" if chk_res.get("escalation_required") else "low"
-            self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
+            if not skip_memory_append:
+                self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
             return RespondResponse(
                 session_id=session.session_id,
                 reply_text=reply,
-                voice_text=reply,
+                voice_text=_to_voice_friendly(reply),
                 language=language,
                 intent="healthcare_checkin",
+                detected_intents=detected_intents or ["healthcare_request"],
                 risk_level=risk,  # type: ignore[arg-type]
                 disc_style=session.disc_style,
                 bace_barriers=list(session.bace_barriers),
+                emotional_concerns=list(session.emotional_concerns),
+                practical_stressors=list(session.practical_stressors),
+                personalized_activity=act_tip,
                 session_timer=timer_info,
                 safebridge=(
                     SafeBridgeReferralPayload(
@@ -953,7 +1392,7 @@ class AURAOrchestrator:
                 timestamp=_utc_iso(),
             )
 
-        # D. Conversational SafeBridge activity state update (no checkboxes)
+        # D. Conversational SafeBridge activity state update
         if session.latest_safebridge_activity_id and any(
             p in t for p in ("accept activity", "complete activity", "done with activity", "skip activity", "decline activity")
         ):
@@ -970,16 +1409,20 @@ class AURAOrchestrator:
                 patient_feedback=user_text[:200],
             )
             reply = f"Updated your SafeBridge activity to '{new_state}' with zero checkboxes needed."
-            self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
+            if not skip_memory_append:
+                self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
             return RespondResponse(
                 session_id=session.session_id,
                 reply_text=reply,
-                voice_text=reply,
+                voice_text=_to_voice_friendly(reply),
                 language=language,
                 intent="safebridge_activity_updated",
+                detected_intents=detected_intents or ["healthcare_request"],
                 risk_level="low",
                 disc_style=session.disc_style,
                 bace_barriers=list(session.bace_barriers),
+                emotional_concerns=list(session.emotional_concerns),
+                practical_stressors=list(session.practical_stressors),
                 session_timer=timer_info,
                 healthcare_data=act_res,
                 model=self.gemini.model,
@@ -1018,16 +1461,20 @@ class AURAOrchestrator:
                 f"(confirmation {appt['confirmation_code']}, scheduled {appt['scheduled_date']}, "
                 f"wait {appt['waiting_period_days']} days) and activated SafeBridge plan {appt['safebridge_plan_id']}."
             )
-            self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
+            if not skip_memory_append:
+                self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
             return RespondResponse(
                 session_id=session.session_id,
                 reply_text=reply,
-                voice_text=reply,
+                voice_text=_to_voice_friendly(reply),
                 language=language,
                 intent="appointment_simulated",
+                detected_intents=detected_intents or ["healthcare_request"],
                 risk_level="urgent" if appt.get("escalation_required") else "low",
                 disc_style=session.disc_style,
                 bace_barriers=list(session.bace_barriers),
+                emotional_concerns=list(session.emotional_concerns),
+                practical_stressors=list(session.practical_stressors),
                 session_timer=timer_info,
                 healthcare_data=appt,
                 model=self.gemini.model,
@@ -1035,7 +1482,7 @@ class AURAOrchestrator:
             )
 
         # F. Hospital / provider discovery
-        if any(p in t for p in ("find hospital", "find clinic", "show hospitals", "show providers", "low cost clinic", "affordable hospital", "nearby clinic", "mental health clinic")):
+        if any(p in t for p in ("find hospital", "find clinic", "find an affordable hospital", "find an affordable clinic", "find affordable hospital", "find affordable clinic", "show hospitals", "show providers", "low cost clinic", "affordable hospital", "nearby clinic", "mental health clinic", "hospital dikhao")):
             city = None
             for cname in ("bengaluru", "delhi", "pune", "mumbai", "hyderabad", "goa"):
                 if cname in t:
@@ -1046,20 +1493,24 @@ class AURAOrchestrator:
             provs = res.get("providers", [])
             if provs:
                 top_names = ", ".join(f"{p['name']} (INR {p['fee_inr']}, {p['next_available_days']}d wait)" for p in provs[:3])
-                reply = f"I found {len(provs)} simulated care options: {top_names}. Would you like to simulate booking one?"
+                reply = f"I found {len(provs)} simulated care options: {top_names}. Would you like me to simulate booking one?"
             else:
                 reply = "No matching simulated providers were found for those filters, or you can call Tele-MANAS at 14416 anytime."
-            self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
+            if not skip_memory_append:
+                self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
             return RespondResponse(
                 session_id=session.session_id,
                 reply_text=reply,
-                voice_text=reply,
+                voice_text=_to_voice_friendly(reply),
                 language=language,
                 intent="hospital_discovery",
+                detected_intents=detected_intents or ["healthcare_request"],
                 risk_level="low",
                 next_question="Would you like me to simulate booking one of these options?",
                 disc_style=session.disc_style,
                 bace_barriers=list(session.bace_barriers),
+                emotional_concerns=list(session.emotional_concerns),
+                practical_stressors=list(session.practical_stressors),
                 session_timer=timer_info,
                 healthcare_data=res,
                 model=self.gemini.model,
@@ -1076,17 +1527,21 @@ class AURAOrchestrator:
                     language=language,
                 )
             )
-            self.memory.append_turn(session.session_id, user_text=user_text, reply_text=wm.reply_text)
+            if not skip_memory_append:
+                self.memory.append_turn(session.session_id, user_text=user_text, reply_text=wm.reply_text)
             return RespondResponse(
                 session_id=session.session_id,
                 reply_text=wm.reply_text,
                 voice_text=wm.voice_text,
                 language=language,
                 intent="safebridge_mentoring",
+                detected_intents=detected_intents or ["healthcare_request"],
                 risk_level="low",
                 next_question=wm.next_question,
                 disc_style=session.disc_style,
                 bace_barriers=wm.bace_barriers,
+                emotional_concerns=list(session.emotional_concerns),
+                practical_stressors=list(session.practical_stressors),
                 session_timer=timer_info,
                 safebridge=wm.safebridge,
                 healthcare_data=wm.healthcare_data,
@@ -1097,11 +1552,14 @@ class AURAOrchestrator:
         return None
 
     def waiting_mentoring(self, request: WaitMentoringRequest) -> WaitMentoringResponse:
-        """Adaptive SafeBridge mentoring tailored to hospital waiting time, DB plan, and barriers."""
+        """Adaptive SafeBridge mentoring tailored to hospital wait, mood/sleep history, and barriers."""
         session = self.memory.get_or_create(request.session_id)
         language = request.language or session.language
         if request.user_text:
             session.bace_barriers, tips = detect_bace_barriers(request.user_text, session.bace_barriers)
+            session.emotional_concerns, session.practical_stressors = extract_emotional_and_stressor_signals(
+                request.user_text, session.emotional_concerns, session.practical_stressors
+            )
         else:
             tips = []
 
@@ -1116,34 +1574,49 @@ class AURAOrchestrator:
         else:
             idx = 4
 
-        stage_name, base_text, prep_prompts = _WAITING_STAGES[idx]
+        stage_name, stage_text, prep_prompts = _WAITING_STAGES[idx]
         session.waiting_room_stage_index = min(idx + 1, len(_WAITING_STAGES) - 1)
 
-        if tips:
-            base_text = f"{base_text} {tips[0]}"
-        if request.appointment_label:
-            base_text = f"[{request.appointment_label}] {base_text}"
-
         hc_next_data: dict[str, Any] | None = None
+        days_rem: int | None = None
         if self.healthcare_bridge and "get_next_activity" in self.healthcare_bridge:
             try:
                 hc_next_data = self.healthcare_bridge["get_next_activity"](session.session_id)
                 next_act = hc_next_data.get("next_activity")
                 if next_act:
                     session.latest_safebridge_activity_id = next_act.get("activity_id")
-                conv_prompt = hc_next_data.get("conversation_prompt")
-                if conv_prompt:
-                    base_text = f"{base_text} SafeBridge today ({hc_next_data.get('days_remaining')}d left): {conv_prompt}"
+                days_rem = hc_next_data.get("days_remaining")
             except Exception:
                 hc_next_data = None
 
+        act_id, personalized_tip = select_personalized_activity(
+            concerns=session.emotional_concerns,
+            stressors=session.practical_stressors,
+            barriers=session.bace_barriers,
+            waiting_days=days_rem,
+            already_recommended=session.recommended_activities,
+            language=language,
+        )
+        session.recommended_activities.append(act_id)
+
+        parts = [stage_text]
+        if tips:
+            parts.append(tips[0])
+        if personalized_tip not in stage_text:
+            parts.append(personalized_tip)
+        if request.appointment_label:
+            parts.insert(0, f"[{request.appointment_label}]")
+        if hc_next_data and hc_next_data.get("conversation_prompt"):
+            parts.append(f"SafeBridge today ({days_rem}d left): {hc_next_data['conversation_prompt']}")
+
+        base_text = " ".join(parts)
         return WaitMentoringResponse(
             session_id=session.session_id,
             stage=stage_name,  # type: ignore[arg-type]
             minutes_waiting=request.minutes_waiting,
             language=language,
             reply_text=base_text,
-            voice_text=base_text,
+            voice_text=_to_voice_friendly(base_text),
             next_question=prep_prompts[0] if prep_prompts else None,
             bace_barriers=list(session.bace_barriers),
             doctor_prep_prompts=prep_prompts,
@@ -1162,7 +1635,7 @@ class AURAOrchestrator:
         )
 
     def refer_to_healthcare(self, request: ReferralRequest) -> ReferralResponse:
-        """Connect with Tarun's healthcare module if mounted, or return Tele-MANAS 14416 guidance."""
+        """Connect with healthcare module with explicit consent, or provide Tele-MANAS 14416."""
         session = self.memory.get_or_create(request.session_id)
         language = request.language or session.language
         hc_available = self.healthcare_referral_handler is not None
@@ -1207,7 +1680,7 @@ class AURAOrchestrator:
             bace_barriers=list(session.bace_barriers),
             summary_shared=bool(hc_available and request.consent_to_share_summary),
             guidance=guidance,
-            voice_text=guidance,
+            voice_text=_to_voice_friendly(guidance),
             healthcare_response=hc_response,
             timestamp=_utc_iso(),
         )

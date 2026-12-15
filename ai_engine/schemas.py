@@ -91,12 +91,19 @@ class RespondResponse(BaseModel):
     next_question: str | None = None
     disc_style: DiscStyle = "S"
     bace_barriers: list[str] = Field(default_factory=list)
+    detected_intents: list[str] = Field(default_factory=list)
+    emotional_concerns: list[str] = Field(default_factory=list)
+    practical_stressors: list[str] = Field(default_factory=list)
+    personalized_activity: str | None = None
+    clarification_needed: bool = False
     screening: ScreeningProgress | None = None
     desktop_task: DesktopTaskSummary | None = None
     session_timer: dict[str, Any] | None = None
     safebridge: SafeBridgeReferralPayload | None = None
     healthcare_data: dict[str, Any] | None = None
     gemini_used: bool = False
+    fallback_reason: str | None = None
+    latency_ms: float | None = None
     model: str = "gemini-4-hydrogen"
     timestamp: str
 

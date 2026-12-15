@@ -6,7 +6,7 @@ import secrets
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from ai_engine.schemas import DiscStyle, LanguageCode, ScreeningProgress
 
@@ -18,9 +18,18 @@ class AnonymousSession:
     session_id: str
     language: LanguageCode = "en"
     disc_style: DiscStyle = "S"
+    preferred_verbosity: Literal["concise", "balanced", "detailed"] = "concise"
     bace_barriers: list[str] = field(default_factory=list)
+    emotional_concerns: list[str] = field(default_factory=list)
+    practical_stressors: list[str] = field(default_factory=list)
+    style_feedback_notes: list[str] = field(default_factory=list)
     intake_answers: dict[str, str] = field(default_factory=dict)
     intake_step_index: int = 0
+    asked_followups: list[str] = field(default_factory=list)
+    recommended_activities: list[str] = field(default_factory=list)
+    active_topic: str | None = None
+    last_user_intent: str | None = None
+    clarification_pending: dict[str, Any] | None = None
     screening: ScreeningProgress | None = None
     previous_interaction_id: str | None = None
     messages: list[dict[str, str]] = field(default_factory=list)
@@ -88,7 +97,12 @@ class AnonymousSessionMemory:
                 "anonymous_mode": True,
                 "language": sess.language,
                 "disc_style": sess.disc_style,
+                "preferred_verbosity": sess.preferred_verbosity,
                 "bace_barriers": list(sess.bace_barriers),
+                "emotional_concerns": list(sess.emotional_concerns),
+                "practical_stressors": list(sess.practical_stressors),
+                "recommended_activities": list(sess.recommended_activities),
+                "active_topic": sess.active_topic,
                 "intake_answers": dict(sess.intake_answers),
                 "intake_step_index": sess.intake_step_index,
                 "screening": sess.screening.model_dump() if sess.screening else None,

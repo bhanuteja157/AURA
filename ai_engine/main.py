@@ -48,17 +48,27 @@ def bind_healthcare_bridge(bridge: dict[str, Any] | None) -> None:
 @router.get("/health")
 def ai_health() -> dict[str, Any]:
     """Report AI Engine readiness, supported languages, and Gemini configuration."""
+    configured = bool(orchestrator.gemini.is_configured())
     return {
         "status": "ok",
         "service": SERVICE_NAME,
         "version": SERVICE_VERSION,
         "model": orchestrator.gemini.model or DEFAULT_GEMINI_MODEL,
-        "gemini_configured": bool(get_gemini_api_key()),
+        "gemini_configured": configured,
+        "fallback_mode": not configured,
+        "last_fallback_reason": orchestrator.gemini.last_fallback_reason,
+        "last_latency_ms": orchestrator.gemini.last_latency_ms,
         "supported_languages": list(SUPPORTED_LANGUAGES.keys()),
         "desktop_bound": orchestrator.desktop_engine is not None,
         "healthcare_bound": orchestrator.healthcare_referral_handler is not None,
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+
+
+@router.get("/gemini/verify")
+def verify_gemini_connectivity() -> dict[str, Any]:
+    """Verify live Gemini SDK connectivity if GEMINI_API_KEY is configured."""
+    return orchestrator.gemini.verify_connectivity()
 
 
 @router.post("/respond", response_model=RespondResponse)
