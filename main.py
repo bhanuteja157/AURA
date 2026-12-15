@@ -366,7 +366,7 @@ def create_unified_app(
     application.include_router(create_desktop_router(engine, task_manager))
 
     # Discover and integrate optional teammate modules without duplicating implementations.
-    ai_status, ai_start, ai_stop, _ = _integrate_optional_module(
+    ai_status, ai_start, ai_stop, loaded_ai_mod = _integrate_optional_module(
         package_name="ai_engine",
         default_prefix="/api/ai",
         application=application,
@@ -384,6 +384,11 @@ def create_unified_app(
         root_dir=root_dir,
         override_module=healthcare_module,
     )
+    if loaded_ai_mod is not None and loaded_hc_mod is not None:
+        ai_hc_binder = getattr(loaded_ai_mod, "bind_healthcare_referral", None)
+        hc_ref_fn = getattr(loaded_hc_mod, "handle_referral", None) or getattr(loaded_hc_mod, "safebridge_assess", None)
+        if callable(ai_hc_binder) and callable(hc_ref_fn):
+            ai_hc_binder(hc_ref_fn)
     startup_hooks.extend(ai_start)
     startup_hooks.extend(hc_start)
     shutdown_hooks.extend(ai_stop)

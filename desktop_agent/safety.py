@@ -233,7 +233,7 @@ def resolve_approved_path(
         for root in settings.approved_dirs:
             if root.name.lower() == name and root.exists():
                 return root
-        return fallback
+        return settings.approved_dirs[0] if settings.approved_dirs else fallback
 
     alias_map = {
         "documents": _first_existing("documents", Path.home() / "Documents"),

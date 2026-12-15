@@ -9,3 +9,5 @@ pillow
 pypdf
 python-docx
 httpx
+google-genai
+python-dotenv

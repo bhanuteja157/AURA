@@ -1,0 +1,192 @@
+"""Pydantic schemas for AURA AI Engine compatible with contracts/api-contract.md."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+LanguageCode = Literal["en", "kn", "te", "hi", "ta"]
+DiscStyle = Literal["D", "I", "S", "C"]
+RiskLevel = Literal["low", "moderate", "urgent", "crisis"]
+
+
+class ScreeningProgress(BaseModel):
+    """State of optional PHQ-9 / GAD-7 conversational screening."""
+
+    instrument: Literal["phq9", "gad7"]
+    active: bool = False
+    completed: bool = False
+    current_index: int = 0
+    total_questions: int
+    current_question: str | None = None
+    answers: list[int] = Field(default_factory=list)
+    total_score: int | None = None
+    max_score: int
+    severity_band: str | None = None
+    non_diagnostic_note: str = (
+        "Self-reflection score only; not a clinical diagnosis or standalone urgency decision."
+    )
+
+
+class DesktopTaskSummary(BaseModel):
+    """Structured desktop proposal/outcome metadata created through Desktop Agent."""
+
+    task_id: str | None = None
+    proposal_id: str | None = None
+    approval_id: str | None = None
+    approval_token: str | None = None
+    state: str | None = None
+    requires_approval: bool = True
+    human_summary: str | None = None
+    voice_prompt: str | None = None
+    actions: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SafeBridgeReferralPayload(BaseModel):
+    """Sanitized referral/escalation summary for Tarun's healthcare module or Tele-MANAS."""
+
+    escalated: bool = False
+    severity: Literal["low", "moderate", "urgent", "crisis"] = "low"
+    tele_manas_number: str = "14416"
+    emergency_number: str = "112"
+    healthcare_module_available: bool = False
+    referral_status: str = "standby"
+    bace_barriers: list[str] = Field(default_factory=list)
+    guidance: str = ""
+    desktop_interrupted: bool = False
+
+
+class RespondRequest(BaseModel):
+    """Core AI Engine chat/voice turn request (preserves contracts/api-contract.md)."""
+
+    session_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional anonymous session ID; generated automatically if omitted.",
+    )
+    user_text: str = Field(min_length=1, max_length=4000)
+    language: str | None = Field(
+        default=None,
+        description="Optional BCP-47 language code: en, kn, te, hi, ta (auto-detected if omitted).",
+    )
+    context: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Optional safe turn metadata (e.g., waiting_room_mode, mode, active_minutes).",
+    )
+
+
+class RespondResponse(BaseModel):
+    """Core AI Engine response preserving original fields and extending additively."""
+
+    session_id: str
+    anonymous_mode: bool = True
+    reply_text: str
+    voice_text: str
+    language: LanguageCode
+    intent: str
+    risk_level: RiskLevel = "low"
+    suggested_actions: list[dict[str, Any]] = Field(default_factory=list)
+    next_question: str | None = None
+    disc_style: DiscStyle = "S"
+    bace_barriers: list[str] = Field(default_factory=list)
+    screening: ScreeningProgress | None = None
+    desktop_task: DesktopTaskSummary | None = None
+    session_timer: dict[str, Any] | None = None
+    safebridge: SafeBridgeReferralPayload | None = None
+    gemini_used: bool = False
+    model: str = "gemini-4-hydrogen"
+    timestamp: str
+
+
+class ScreeningStartRequest(BaseModel):
+    """Request to start optional PHQ-9 or GAD-7 one-question-at-a-time screening."""
+
+    session_id: str | None = Field(default=None, max_length=128)
+    instrument: Literal["phq9", "gad7"] = "phq9"
+    language: LanguageCode = "en"
+
+
+class ScreeningAnswerRequest(BaseModel):
+    """Submit a conversational answer (0-3 or natural phrase) to the active screening item."""
+
+    session_id: str = Field(min_length=1, max_length=128)
+    answer: str = Field(min_length=1, max_length=300)
+    language: LanguageCode | None = None
+
+
+class WaitMentoringRequest(BaseModel):
+    """Adaptive SafeBridge mentoring request during hospital waiting period."""
+
+    session_id: str | None = Field(default=None, max_length=128)
+    minutes_waiting: int = Field(default=5, ge=0, le=300)
+    user_text: str | None = Field(default=None, max_length=2000)
+    language: LanguageCode | None = None
+    appointment_label: str | None = Field(default=None, max_length=160)
+
+
+class WaitMentoringResponse(BaseModel):
+    """Adaptive SafeBridge hospital waiting-room mentoring step."""
+
+    session_id: str
+    stage: Literal[
+        "arrival_check_in",
+        "calming_breath",
+        "barrier_support",
+        "doctor_prep",
+        "handoff_ready",
+    ]
+    minutes_waiting: int
+    language: LanguageCode
+    reply_text: str
+    voice_text: str
+    next_question: str | None = None
+    bace_barriers: list[str] = Field(default_factory=list)
+    doctor_prep_prompts: list[str] = Field(default_factory=list)
+    safebridge: SafeBridgeReferralPayload
+    timestamp: str
+
+
+class ReferralRequest(BaseModel):
+    """Request to share sanitized context with Tarun's healthcare module or provide helpline links."""
+
+    session_id: str = Field(min_length=1, max_length=128)
+    language: LanguageCode | None = None
+    consent_to_share_summary: bool = False
+    reason: str = Field(default="Patient requested healthcare referral support.", max_length=400)
+
+
+class ReferralResponse(BaseModel):
+    """Healthcare referral & Tele-MANAS guidance response."""
+
+    session_id: str
+    healthcare_module_available: bool
+    referral_status: str
+    tele_manas_number: str = "14416"
+    emergency_number: str = "112"
+    bace_barriers: list[str] = Field(default_factory=list)
+    summary_shared: bool = False
+    guidance: str
+    voice_text: str
+    healthcare_response: dict[str, Any] | None = None
+    timestamp: str
+
+
+class StructuredGeminiTurn(BaseModel):
+    """Structured JSON schema requested from Gemini 4 Hydrogen."""
+
+    reply_text: str = Field(description="Warm, empathetic, non-diagnostic reply in the user's language.")
+    intent: str = Field(description="Primary intent such as support, stress_guidance, sleep_guidance, study_offload, calm_workspace, night_winddown, timer_control, waiting_mentoring, referral.")
+    recommended_desktop_action: str | None = Field(
+        default=None,
+        description="Optional single action_type from the 18 safe desktop actions, or null.",
+    )
+    recommended_target: str | None = Field(
+        default=None,
+        description="Optional target argument for the recommended desktop action.",
+    )
+    follow_up_question: str | None = Field(
+        default=None,
+        description="At most ONE gentle open question to gather context if helpful.",
+    )
