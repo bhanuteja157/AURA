@@ -16,6 +16,16 @@ load_dotenv(PROJECT_ROOT / ".env", override=False)
 SERVICE_NAME = "ai_engine"
 SERVICE_VERSION = "0.1.0"
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+GEMINI_FALLBACK_MODELS: tuple[str, ...] = (
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+)
+DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+OPENAI_FALLBACK_MODELS: tuple[str, ...] = (
+    "gpt-4o-mini",
+    "gpt-4.1-mini",
+)
 
 SUPPORTED_LANGUAGES: dict[str, str] = {
     "en": "English",
@@ -65,3 +75,17 @@ def get_gemini_model() -> str:
     if not configured or configured.lower().startswith(legacy_prefixes):
         return DEFAULT_GEMINI_MODEL
     return configured
+
+
+def get_openai_api_key() -> str | None:
+    """Return configured OPENAI_API_KEY if set and non-placeholder."""
+    raw = (os.getenv("OPENAI_API_KEY") or "").strip()
+    if raw.lower() in _PLACEHOLDER_KEYS:
+        return None
+    return raw
+
+
+def get_openai_model() -> str:
+    """Return configured OpenAI fallback model (defaults to gpt-4o-mini)."""
+    configured = (os.getenv("OPENAI_MODEL") or DEFAULT_OPENAI_MODEL).strip()
+    return configured or DEFAULT_OPENAI_MODEL

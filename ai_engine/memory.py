@@ -30,6 +30,8 @@ class AnonymousSession:
     active_topic: str | None = None
     last_user_intent: str | None = None
     clarification_pending: dict[str, Any] | None = None
+    cloud_ai_consent: bool = False
+    cloud_consent_recorded_at: str | None = None
     screening: ScreeningProgress | None = None
     previous_interaction_id: str | None = None
     messages: list[dict[str, str]] = field(default_factory=list)
@@ -103,6 +105,8 @@ class AnonymousSessionMemory:
                 "practical_stressors": list(sess.practical_stressors),
                 "recommended_activities": list(sess.recommended_activities),
                 "active_topic": sess.active_topic,
+                "cloud_ai_consent": sess.cloud_ai_consent,
+                "cloud_consent_recorded_at": sess.cloud_consent_recorded_at,
                 "intake_answers": dict(sess.intake_answers),
                 "intake_step_index": sess.intake_step_index,
                 "screening": sess.screening.model_dump() if sess.screening else None,

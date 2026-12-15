@@ -28,10 +28,12 @@ from ai_engine.personalization import (
     select_personalized_activity,
 )
 from ai_engine.safety import (
+    contains_sensitive_patient_info,
     detect_explicit_crisis,
     requests_diagnosis_or_medication,
 )
 from ai_engine.schemas import (
+    CloudConsentResponse,
     DesktopTaskSummary,
     LanguageCode,
     ReferralRequest,
@@ -243,6 +245,24 @@ class AURAOrchestrator:
 
     def bind_healthcare_bridge(self, bridge: dict[str, Any] | None) -> None:
         self.healthcare_bridge = bridge
+
+    def set_cloud_consent(self, session_id: str, cloud_ai_consent: bool) -> CloudConsentResponse:
+        """Record or revoke explicit informed patient consent for cloud AI calls."""
+        session = self.memory.get_or_create(session_id)
+        now = _utc_iso()
+        session.cloud_ai_consent = cloud_ai_consent
+        session.cloud_consent_recorded_at = now
+        msg = (
+            "Informed consent recorded. Consented AI turns can use Gemini (primary) with OpenAI fallback; credentials and desktop files remain blocked."
+            if cloud_ai_consent
+            else "Cloud AI consent revoked. All sensitive patient context stays strictly offline on this device."
+        )
+        return CloudConsentResponse(
+            session_id=session.session_id,
+            cloud_ai_consent=session.cloud_ai_consent,
+            recorded_at=now,
+            message=msg,
+        )
 
     def _propose_desktop_action(
         self,
@@ -523,6 +543,60 @@ class AURAOrchestrator:
         session = self.memory.get_or_create(request.session_id)
         resolved_text = self._resolve_pending_clarification(session, request.user_text)
 
+        if request.cloud_consent is not None:
+            session.cloud_ai_consent = request.cloud_consent
+            session.cloud_consent_recorded_at = _utc_iso()
+
+        # Conversational informed consent grant/revocation (strict ambiguity rejection).
+        lower_resolved = resolved_text.lower()
+        if any(p in lower_resolved for p in ("consent to cloud ai", "allow cloud ai", "use cloud ai", "enable cloud ai")):
+            perm = classify_permission_utterance(resolved_text.replace("cloud ai", ""))
+            if "?" in resolved_text or perm == "ambiguous" or any(u in lower_resolved for u in ("maybe", "not sure", "should i")):
+                clarify_c = "Cloud AI is always optional. Would you like to allow consented cloud AI, or keep everything strictly local on this device?"
+                self.memory.append_turn(session.session_id, user_text=request.user_text, reply_text=clarify_c)
+                return RespondResponse(
+                    session_id=session.session_id,
+                    reply_text=clarify_c,
+                    voice_text=clarify_c,
+                    language=session.language,
+                    intent="consent_clarification_needed",
+                    detected_intents=["clarification_needed"],
+                    clarification_needed=True,
+                    cloud_consent_granted=session.cloud_ai_consent,
+                    cloud_consent_required=True,
+                    model=self.gemini.model,
+                    timestamp=_utc_iso(),
+                )
+            consent_res = self.set_cloud_consent(session.session_id, True)
+            self.memory.append_turn(session.session_id, user_text=request.user_text, reply_text=consent_res.message)
+            return RespondResponse(
+                session_id=session.session_id,
+                reply_text=consent_res.message,
+                voice_text=consent_res.message,
+                language=session.language,
+                intent="cloud_consent_granted",
+                detected_intents=["privacy_consent"],
+                cloud_consent_granted=True,
+                provider_used="local_offline",
+                model=self.gemini.model,
+                timestamp=_utc_iso(),
+            )
+        if any(p in lower_resolved for p in ("keep local only", "stay offline", "revoke cloud consent", "disable cloud ai", "no cloud")):
+            consent_res = self.set_cloud_consent(session.session_id, False)
+            self.memory.append_turn(session.session_id, user_text=request.user_text, reply_text=consent_res.message)
+            return RespondResponse(
+                session_id=session.session_id,
+                reply_text=consent_res.message,
+                voice_text=consent_res.message,
+                language=session.language,
+                intent="cloud_consent_revoked",
+                detected_intents=["privacy_consent"],
+                cloud_consent_granted=False,
+                provider_used="local_offline",
+                model=self.gemini.model,
+                timestamp=_utc_iso(),
+            )
+
         language = detect_language(
             resolved_text,
             request.language,
@@ -711,34 +785,76 @@ class AURAOrchestrator:
                 goal=a_goal,
             )
 
-        # Gemini 4 Hydrogen inference with graceful fallback metadata
+        # Informed Consent Gate before transmitting sensitive patient health context to cloud providers
         recent_summary = session.active_topic or (session.messages[-1]["text"][:100] if session.messages else None)
-        gemini_turn, interaction_id, gemini_used = self.gemini.generate_turn(
-            user_text=resolved_text,
-            language=language,
-            disc_style=session.disc_style,
-            bace_barriers=session.bace_barriers,
-            available_desktop_actions=list(ALL_18_DESKTOP_ACTIONS),
-            context=request.context,
-            previous_interaction_id=session.previous_interaction_id,
-            emotional_concerns=session.emotional_concerns,
-            practical_stressors=session.practical_stressors,
-            verbosity=session.preferred_verbosity,
-            recent_summary=recent_summary,
+        is_sensitive_phi, sensitive_reasons = contains_sensitive_patient_info(
+            resolved_text,
+            request.context,
+            has_recorded_clinical_data=bool(session.screening or session.intake_answers),
         )
+
+        cloud_consent_required = False
+        gemini_turn = None
+        interaction_id: str | None = None
+        gemini_used = False
+        openai_used = False
+        provider_used = "local_offline"
+        model_used = self.gemini.model
+        fallback_reason: str | None = None
+        provider_latency: float | None = None
+
+        if is_sensitive_phi and not session.cloud_ai_consent:
+            cloud_consent_required = True
+            provider_used = "local_offline_consent_required"
+            fallback_reason = f"informed_consent_required:{','.join(sensitive_reasons)}"
+        else:
+            outcome = self.gemini.generate_turn_with_fallback(
+                user_text=resolved_text,
+                language=language,
+                disc_style=session.disc_style,
+                bace_barriers=session.bace_barriers,
+                available_desktop_actions=list(ALL_18_DESKTOP_ACTIONS),
+                context=request.context,
+                previous_interaction_id=session.previous_interaction_id,
+                emotional_concerns=session.emotional_concerns,
+                practical_stressors=session.practical_stressors,
+                verbosity=session.preferred_verbosity,
+                recent_summary=recent_summary,
+                history_messages=session.messages,
+                allow_sensitive_patient_fields=session.cloud_ai_consent,
+            )
+            gemini_turn = outcome.turn
+            interaction_id = outcome.interaction_id
+            gemini_used = outcome.gemini_used
+            openai_used = outcome.openai_used
+            provider_used = outcome.provider_used
+            model_used = outcome.model_used
+            fallback_reason = outcome.fallback_reason
+            provider_latency = outcome.latency_ms
 
         if (
             gemini_turn is not None
             and desktop_summary is None
             and gemini_turn.recommended_desktop_action in ALL_18_DESKTOP_ACTIONS
         ):
-            desktop_summary, suggested_actions = self._propose_desktop_action(
+            ai_target = gemini_turn.recommended_target
+            if (
+                gemini_turn.recommended_desktop_action in ("cognitive_offload", "inspect_folder")
+                and ai_target
+                and ai_target.strip().lower() not in ("documents", "desktop", "downloads")
+                and ("\\" not in ai_target and "/" not in ai_target)
+            ):
+                ai_target = "documents"
+            cand_summary, cand_actions = self._propose_desktop_action(
                 session=session,
                 action_type=gemini_turn.recommended_desktop_action,
-                target=gemini_turn.recommended_target,
+                target=ai_target,
                 params={},
                 goal=f"AI suggested {gemini_turn.recommended_desktop_action}",
             )
+            if cand_summary.state != "blocked":
+                desktop_summary = cand_summary
+                suggested_actions = cand_actions
 
         personalized_act: str | None = None
         if gemini_turn is not None:
@@ -755,6 +871,11 @@ class AURAOrchestrator:
                 style_note=style_note,
                 context=request.context,
             )
+            if cloud_consent_required:
+                reply = (
+                    "Keeping your sensitive health details strictly private on this device (say 'allow cloud AI' if you ever want cloud guidance). "
+                    + reply
+                )
 
         # Break recommendation after 30-45 minutes active duration
         break_suggested = bool(
@@ -779,6 +900,7 @@ class AURAOrchestrator:
             interaction_id=interaction_id,
         )
 
+        total_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
         return RespondResponse(
             session_id=session.session_id,
             reply_text=reply,
@@ -798,9 +920,13 @@ class AURAOrchestrator:
             desktop_task=desktop_summary,
             session_timer=timer_info,
             gemini_used=gemini_used,
-            fallback_reason=None if gemini_used else self.gemini.last_fallback_reason,
-            latency_ms=round((time.perf_counter() - t_start) * 1000.0, 2),
-            model=self.gemini.model,
+            openai_used=openai_used,
+            provider_used=provider_used,
+            cloud_consent_granted=session.cloud_ai_consent,
+            cloud_consent_required=cloud_consent_required,
+            fallback_reason=fallback_reason,
+            latency_ms=provider_latency if provider_latency is not None else total_ms,
+            model=model_used,
             timestamp=_utc_iso(),
         )
 

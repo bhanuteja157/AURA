@@ -5,8 +5,10 @@ from __future__ import annotations
 import shutil
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Iterator
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -14,7 +16,9 @@ from ai_engine import main as ai_engine_main
 from ai_engine.gemini_client import GeminiClient
 from ai_engine.main import orchestrator
 from ai_engine.memory import AnonymousSessionMemory
+from ai_engine.openai_client import OpenAIClient
 from ai_engine.personalization import classify_permission_utterance
+from ai_engine.schemas import StructuredGeminiTurn
 from desktop_agent.config import DesktopAgentSettings
 from healthcare import main as healthcare_main
 from main import create_unified_app
@@ -268,3 +272,132 @@ def test_personalized_non_repetitive_mentoring_and_gemini_failure_fallback(ai_un
     assert fallback_res["fallback_reason"] == "api_error_fallback:RuntimeError"
     assert fallback_res["latency_ms"] is not None
     assert len(fallback_res["reply_text"]) > 10
+
+
+def test_openai_fallback_when_gemini_fails_and_local_fallback_on_quota(ai_unified_env: TestClient) -> None:
+    client = ai_unified_env
+
+    class FailingGemini:
+        def create(self, **kwargs):
+            raise RuntimeError("503 service_unavailable")
+
+    # Tier 1 Gemini fails -> Tier 2 OpenAI succeeds automatically
+    ok_turn = StructuredGeminiTurn(
+        reply_text="I am here with you. Take a calm 4-4-6 breath right now.",
+        intent="stress_guidance",
+        recommended_desktop_action=None,
+        recommended_target=None,
+        follow_up_question="Would a 5-minute break help?",
+    )
+    ok_transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": ok_turn.model_dump_json()}}]},
+        )
+    )
+    orchestrator.gemini = GeminiClient(
+        api_key="fake-g-key",
+        client_factory=lambda _k: type("FakeCli", (), {"interactions": FailingGemini()})(),
+        openai_client=OpenAIClient(api_key="fake-o-key", model="gpt-4o-mini", transport=ok_transport),
+    )
+
+    r_openai = client.post(
+        "/api/ai/respond",
+        json={"session_id": "fb_1", "user_text": "I feel overwhelmed today."},
+    ).json()
+    assert r_openai["gemini_used"] is False
+    assert r_openai["openai_used"] is True
+    assert r_openai["provider_used"] == "openai"
+    assert r_openai["model"] == "gpt-4o-mini"
+    assert "openai_fallback_after_" in (r_openai["fallback_reason"] or "")
+
+    # Tier 1 Gemini fails AND Tier 2 OpenAI returns 429 quota -> Tier 3 Local offline preserves support
+    quota_transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            429,
+            json={"error": {"message": "credit_balance_exhausted", "code": "credit_balance_exhausted"}},
+        )
+    )
+    orchestrator.gemini = GeminiClient(
+        api_key="fake-g-key",
+        client_factory=lambda _k: type("FakeCli", (), {"interactions": FailingGemini()})(),
+        openai_client=OpenAIClient(api_key="fake-o-key", model="gpt-4o-mini", transport=quota_transport),
+    )
+    r_local = client.post(
+        "/api/ai/respond",
+        json={"session_id": "fb_1", "user_text": "What can help me unwind tonight?"},
+    ).json()
+    assert r_local["gemini_used"] is False
+    assert r_local["openai_used"] is False
+    assert r_local["provider_used"] == "local_offline"
+    assert "http_429" in (r_local["fallback_reason"] or "")
+
+
+def test_informed_consent_blocks_unconsented_sensitive_patient_data(ai_unified_env: TestClient) -> None:
+    client = ai_unified_env
+    sid = "consent_phi_1"
+    cloud_calls: list[dict] = []
+
+    class RecordingInteractions:
+        def create(self, **kwargs):
+            cloud_calls.append(kwargs)
+            turn = StructuredGeminiTurn(
+                reply_text="Thank you for sharing openly with consent. Let's take this step cleanly.",
+                intent="mentoring_support",
+            )
+            return SimpleNamespace(id="int_consented_1", output_text=turn.model_dump_json())
+
+    orchestrator.gemini = GeminiClient(
+        api_key="fake-g-key",
+        client_factory=lambda _k: SimpleNamespace(interactions=RecordingInteractions()),
+    )
+
+    # 1. Sensitive health context BEFORE consent -> MUST NOT call Gemini or OpenAI!
+    unconsented = client.post(
+        "/api/ai/respond",
+        json={
+            "session_id": sid,
+            "user_text": "My therapist notes and symptom log show severe panic attacks after exams.",
+            "context": {"symptom_notes": "Panic attacks every night", "mood_score": 3},
+        },
+    ).json()
+    assert len(cloud_calls) == 0
+    assert unconsented["cloud_consent_required"] is True
+    assert unconsented["cloud_consent_granted"] is False
+    assert unconsented["provider_used"] == "local_offline_consent_required"
+    assert unconsented["gemini_used"] is False
+
+    # 2. Ambiguous cloud consent phrase MUST keep consent False!
+    amb_c = client.post(
+        "/api/ai/respond",
+        json={"session_id": sid, "user_text": "Maybe allow cloud AI?"},
+    ).json()
+    assert amb_c["intent"] == "consent_clarification_needed"
+    assert amb_c["cloud_consent_granted"] is False
+    assert len(cloud_calls) == 0
+
+    # 3. Explicit consent via /api/ai/consent grants cloud AI cleanly while blocking secrets/paths.
+    granted = client.post(
+        "/api/ai/consent",
+        json={"session_id": sid, "cloud_ai_consent": True},
+    ).json()
+    assert granted["cloud_ai_consent"] is True
+
+    consented = client.post(
+        "/api/ai/respond",
+        json={
+            "session_id": sid,
+            "user_text": "I had panic attacks after exams; help me pace tonight.",
+            "context": {"mood_score": 3, "credentials": "NEVER_SEND_THIS"},
+        },
+    ).json()
+    assert len(cloud_calls) == 1
+    assert consented["cloud_consent_granted"] is True
+    assert consented["provider_used"] == "gemini"
+    assert consented["gemini_used"] is True
+    assert "NEVER_SEND_THIS" not in cloud_calls[0]["input"]
+    # Hindi prose containing "कहाँ" / "नहीं आ रहा" must never falsely match "हाँ"/"नहीं" approval/rejection.
+    assert classify_permission_utterance("मुझे बहुत तनाव हो रहा है और समझ नहीं आ रहा कहाँ से शुरू करूँ") == "unrelated"
+    assert classify_permission_utterance("हाँ, करो") == "approve"
+    assert classify_permission_utterance("नहीं") == "reject"
+

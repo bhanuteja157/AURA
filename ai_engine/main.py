@@ -16,6 +16,8 @@ from ai_engine.config import (
 )
 from ai_engine.orchestrator import AURAOrchestrator
 from ai_engine.schemas import (
+    CloudConsentRequest,
+    CloudConsentResponse,
     ReferralRequest,
     ReferralResponse,
     RespondRequest,
@@ -47,15 +49,21 @@ def bind_healthcare_bridge(bridge: dict[str, Any] | None) -> None:
 
 @router.get("/health")
 def ai_health() -> dict[str, Any]:
-    """Report AI Engine readiness, supported languages, and Gemini configuration."""
-    configured = bool(orchestrator.gemini.is_configured())
+    """Report AI Engine readiness, supported languages, and Gemini/OpenAI provider configuration."""
+    g_configured = bool(orchestrator.gemini.is_configured())
+    o_configured = bool(orchestrator.gemini.openai.is_configured())
     return {
         "status": "ok",
         "service": SERVICE_NAME,
         "version": SERVICE_VERSION,
-        "model": orchestrator.gemini.model or DEFAULT_GEMINI_MODEL,
-        "gemini_configured": configured,
-        "fallback_mode": not configured,
+        "model": orchestrator.gemini.last_active_model or orchestrator.gemini.model or DEFAULT_GEMINI_MODEL,
+        "primary_provider": "gemini",
+        "fallback_provider": "openai",
+        "gemini_configured": g_configured,
+        "openai_configured": o_configured,
+        "openai_model": orchestrator.gemini.openai.model,
+        "fallback_mode": not (g_configured or o_configured),
+        "last_provider_used": orchestrator.gemini.last_provider_used,
         "last_fallback_reason": orchestrator.gemini.last_fallback_reason,
         "last_latency_ms": orchestrator.gemini.last_latency_ms,
         "supported_languages": list(SUPPORTED_LANGUAGES.keys()),
@@ -66,9 +74,16 @@ def ai_health() -> dict[str, Any]:
 
 
 @router.get("/gemini/verify")
+@router.get("/providers/verify")
 def verify_gemini_connectivity() -> dict[str, Any]:
-    """Verify live Gemini SDK connectivity if GEMINI_API_KEY is configured."""
+    """Verify live Gemini (primary) and OpenAI (fallback) connectivity without exposing secrets."""
     return orchestrator.gemini.verify_connectivity()
+
+
+@router.post("/consent", response_model=CloudConsentResponse)
+def set_cloud_consent(payload: CloudConsentRequest) -> CloudConsentResponse:
+    """Explicitly grant or revoke informed consent for cloud AI transmission of sensitive context."""
+    return orchestrator.set_cloud_consent(payload.session_id, payload.cloud_ai_consent)
 
 
 @router.post("/respond", response_model=RespondResponse)

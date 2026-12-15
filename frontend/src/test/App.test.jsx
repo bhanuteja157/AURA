@@ -507,4 +507,83 @@ describe("AURA Frontend MVP", () => {
     await waitFor(() => expect(screen.getByText("Clarification Needed Before Action")).toBeInTheDocument());
     expect(document.querySelectorAll('input[type="checkbox"]').length).toBe(0);
   });
+
+  it("displays OpenAI fallback state and Informed Cloud AI Consent controls without checkboxes", async () => {
+    const mockJson = (data, status = 200) =>
+      Promise.resolve({
+        ok: status >= 200 && status < 300,
+        status,
+        headers: { get: () => "application/json" },
+        json: () => Promise.resolve(data),
+      });
+
+    let consentRecorded = false;
+    global.fetch = vi.fn((url, opts = {}) => {
+      if (url.includes("/api/system/modules")) {
+        return mockJson({
+          service: "aura_unified",
+          modules: {
+            desktop_agent: { available: true, mounted_prefix: "/api/desktop" },
+            ai_engine: { available: true, mounted_prefix: "/api/ai" },
+            healthcare: { available: true, mounted_prefix: "/" },
+          },
+        });
+      }
+      if (url.includes("/api/ai/health")) {
+        return mockJson({
+          status: "ok",
+          gemini_configured: true,
+          openai_configured: true,
+          fallback_mode: false,
+          model: "gemini-3.5-flash-lite",
+          openai_model: "gpt-4o-mini",
+        });
+      }
+      if (url.includes("/api/desktop/session")) {
+        return mockJson({ break_recommended: false, conversation_paused: false, state: "active" });
+      }
+      if (url.includes("/api/ai/consent")) {
+        const body = JSON.parse(opts.body);
+        consentRecorded = body.cloud_ai_consent;
+        return mockJson({
+          session_id: body.session_id,
+          cloud_ai_consent: consentRecorded,
+          recorded_at: "2026-12-15T11:30:00Z",
+          message: "Informed consent recorded.",
+        });
+      }
+      if (url.includes("/api/ai/respond")) {
+        const body = JSON.parse(opts.body);
+        return mockJson({
+          session_id: body.session_id,
+          reply_text: "Keeping health details on device.",
+          voice_text: "Keeping health details on device.",
+          language: "en",
+          intent: "mentoring_support",
+          detected_intents: ["emotional_support"],
+          provider_used: "local_offline_consent_required",
+          cloud_consent_required: true,
+          cloud_consent_granted: consentRecorded,
+          openai_used: false,
+          gemini_used: false,
+          disc_style: "S",
+          bace_barriers: [],
+        });
+      }
+      return mockJson({});
+    });
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Gemini Live")).toBeInTheDocument());
+
+    const input = screen.getByPlaceholderText(/Share what feels heavy/i);
+    fireEvent.change(input, { target: { value: "My symptom log mentions panic attacks" } });
+    fireEvent.submit(input.closest("form"));
+
+    await waitFor(() => expect(screen.getByText(/Informed Cloud AI Consent/i)).toBeInTheDocument());
+    fireEvent.click(screen.getByText("Allow Consented Cloud AI"));
+    await waitFor(() => expect(screen.getByText("Informed consent recorded.")).toBeInTheDocument());
+    expect(consentRecorded).toBe(true);
+    expect(document.querySelectorAll('input[type="checkbox"]').length).toBe(0);
+  });
 });

@@ -1,12 +1,18 @@
-"""Official google-genai SDK wrapper targeting gemini-4-hydrogen via Interactions API."""
+"""Multi-provider LLM router: Gemini primary (Interactions API) -> OpenAI fallback -> Local offline."""
 
 from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass
 from typing import Any, Callable
 
-from ai_engine.config import get_gemini_api_key, get_gemini_model
+from ai_engine.config import (
+    GEMINI_FALLBACK_MODELS,
+    get_gemini_api_key,
+    get_gemini_model,
+)
+from ai_engine.openai_client import OpenAIClient
 from ai_engine.personalization import VerbosityLevel, style_guidance_for_prompt
 from ai_engine.safety import sanitize_context_for_llm, sanitize_user_text_for_llm
 from ai_engine.schemas import DiscStyle, LanguageCode, StructuredGeminiTurn
@@ -22,8 +28,22 @@ _LANG_NAMES: dict[LanguageCode, str] = {
 }
 
 
+@dataclass
+class ProviderGenerationOutcome:
+    """Unified generation outcome across Gemini primary, OpenAI fallback, and Local offline."""
+
+    turn: StructuredGeminiTurn | None
+    interaction_id: str | None
+    provider_used: str  # "gemini" | "openai" | "local_offline"
+    model_used: str
+    gemini_used: bool
+    openai_used: bool
+    fallback_reason: str | None
+    latency_ms: float
+
+
 class GeminiClient:
-    """Wrapper around google-genai Interactions API with fast timeout & clean local fallback."""
+    """Primary Gemini Interactions API client with fast model failover & automatic OpenAI fallback."""
 
     def __init__(
         self,
@@ -31,21 +51,34 @@ class GeminiClient:
         api_key: str | None = None,
         model: str | None = None,
         client_factory: Callable[[str], Any] | None = None,
+        openai_client: OpenAIClient | None = None,
         timeout_ms: int = 8000,
     ) -> None:
         self._explicit_api_key = api_key
         self._model = model or get_gemini_model()
         self._client_factory = client_factory
+        if openai_client is not None:
+            self.openai = openai_client
+        elif api_key == "" or client_factory is not None:
+            # Keep explicitly offline or single-provider unit test instances isolated from .env OpenAI keys.
+            self.openai = OpenAIClient(api_key="")
+        else:
+            self.openai = OpenAIClient()
         self._timeout_ms = timeout_ms
+        self._unhealthy_until: dict[str, float] = {}
         self.last_fallback_reason: str | None = None
         self.last_latency_ms: float | None = None
+        self.last_provider_used: str = "local_offline"
+        self.last_active_model: str = self._model
 
     @property
     def model(self) -> str:
         return self._model
 
     def is_configured(self) -> bool:
-        return bool(self._explicit_api_key or get_gemini_api_key())
+        if self._explicit_api_key is not None:
+            return bool(self._explicit_api_key.strip())
+        return bool(get_gemini_api_key())
 
     def _get_client(self) -> Any | None:
         key = self._explicit_api_key if self._explicit_api_key is not None else get_gemini_api_key()
@@ -58,8 +91,30 @@ class GeminiClient:
 
         return genai.Client(
             api_key=key,
-            http_options=types.HttpOptions(timeout=self._timeout_ms),
+            http_options=types.HttpOptions(
+                timeout=self._timeout_ms,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
         )
+
+    def discover_models(self) -> list[str]:
+        """List supported Gemini models available to the configured API key."""
+        try:
+            client = self._get_client()
+        except Exception:
+            return []
+        if client is None or not hasattr(client, "models"):
+            return []
+        try:
+            names: list[str] = []
+            for m in client.models.list():
+                raw = getattr(m, "name", "")
+                if raw:
+                    names.append(raw.removeprefix("models/"))
+            return names
+        except Exception as exc:
+            logger.warning("Gemini model discovery failed (%s): %s", type(exc).__name__, exc)
+            return []
 
     def build_system_instruction(
         self,
@@ -90,42 +145,187 @@ class GeminiClient:
             f"so AURA asks explicit consent—never execute silently or claim an action already ran."
         )
 
-    def verify_connectivity(self) -> dict[str, Any]:
-        """Verify live Gemini connectivity only when API key is configured; never exposes keys."""
-        if not self.is_configured():
-            return {
-                "configured": False,
-                "live_connected": False,
-                "model": self._model,
-                "reason": "GEMINI_API_KEY is not configured in .env or environment.",
-            }
-        started = time.perf_counter()
+    def _candidate_gemini_models(self) -> list[str]:
+        # When an injected test factory is used, preserve deterministic single-model behavior.
+        if self._client_factory is not None:
+            return [self._model]
+
+        now = time.monotonic()
+        ordered: list[str] = []
+        for m in (self._model, *GEMINI_FALLBACK_MODELS):
+            if m and m not in ordered:
+                unhealthy_exp = self._unhealthy_until.get(m, 0.0)
+                if now >= unhealthy_exp:
+                    ordered.append(m)
+        # Ensure at least one attempt if every model was temporarily cached unhealthy.
+        return ordered or [self._model]
+
+    def _call_gemini_models(
+        self,
+        *,
+        prompt: str,
+        sys_inst: str,
+        previous_interaction_id: str | None,
+    ) -> tuple[StructuredGeminiTurn | None, str | None, str | None, str | None]:
+        """Try Gemini model candidates cleanly; returns (turn, interaction_id, model_used, error_reason)."""
         try:
-            turn, interaction_id, ok = self.generate_turn(
-                user_text="Respond concisely with a calming greeting.",
-                language="en",
-                disc_style="S",
-                bace_barriers=[],
-                available_desktop_actions=[],
-                verbosity="concise",
-            )
-            elapsed = round((time.perf_counter() - started) * 1000.0, 2)
-            return {
-                "configured": True,
-                "live_connected": ok and turn is not None,
-                "model": self._model,
-                "interaction_id": interaction_id,
-                "latency_ms": elapsed,
-                "reason": None if ok else (self.last_fallback_reason or "fallback_triggered"),
-            }
+            client = self._get_client()
         except Exception as exc:
-            return {
-                "configured": True,
-                "live_connected": False,
-                "model": self._model,
-                "latency_ms": round((time.perf_counter() - started) * 1000.0, 2),
-                "reason": f"api_error:{type(exc).__name__}",
+            return None, None, None, f"client_init_error:{type(exc).__name__}"
+
+        if client is None:
+            return None, None, None, "no_api_key"
+
+        last_err: str | None = None
+        for model_name in self._candidate_gemini_models():
+            kwargs: dict[str, Any] = {
+                "model": model_name,
+                "input": prompt,
+                "system_instruction": sys_inst,
+                "response_format": {
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": StructuredGeminiTurn.model_json_schema(),
+                },
+                "store": True,
             }
+            if previous_interaction_id:
+                kwargs["previous_interaction_id"] = previous_interaction_id
+
+            try:
+                interaction = client.interactions.create(**kwargs)
+                output_text = getattr(interaction, "output_text", None)
+                if not output_text:
+                    last_err = f"empty_gemini_output:{model_name}"
+                    continue
+                parsed = StructuredGeminiTurn.model_validate_json(output_text)
+                return parsed, getattr(interaction, "id", None), model_name, None
+            except Exception as exc:
+                err_name = type(exc).__name__
+                err_msg = str(exc)
+                last_err = f"gemini_error:{model_name}:{err_name}"
+                # Temporarily skip overloaded/unavailable/0-TPM-limited models for 120s cleanly.
+                if self._client_factory is None and any(
+                    code in err_msg for code in ("503", "429", "404", "not_found", "service_unavailable")
+                ):
+                    self._unhealthy_until[model_name] = time.monotonic() + 120.0
+                logger.warning("Gemini model %s failed (%s); checking next fallback.", model_name, err_name)
+
+        return None, None, None, last_err
+
+    def generate_turn_with_fallback(
+        self,
+        *,
+        user_text: str,
+        language: LanguageCode,
+        disc_style: DiscStyle,
+        bace_barriers: list[str],
+        available_desktop_actions: list[str],
+        context: dict[str, Any] | None = None,
+        previous_interaction_id: str | None = None,
+        emotional_concerns: list[str] | None = None,
+        practical_stressors: list[str] | None = None,
+        verbosity: VerbosityLevel = "concise",
+        recent_summary: str | None = None,
+        history_messages: list[dict[str, str]] | None = None,
+        allow_sensitive_patient_fields: bool = False,
+    ) -> ProviderGenerationOutcome:
+        """Execute 3-tier AI chain: Gemini primary -> OpenAI fallback -> Local offline."""
+        started = time.perf_counter()
+        safe_text = sanitize_user_text_for_llm(user_text)
+        safe_ctx = sanitize_context_for_llm(
+            context,
+            allow_sensitive_patient_fields=allow_sensitive_patient_fields,
+        )
+        if recent_summary and not previous_interaction_id:
+            safe_ctx["prior_topic"] = sanitize_user_text_for_llm(recent_summary)[:160]
+        prompt = safe_text if not safe_ctx else f"{safe_text}\n\n[Safe session context: {safe_ctx}]"
+        sys_inst = self.build_system_instruction(
+            language=language,
+            disc_style=disc_style,
+            bace_barriers=bace_barriers,
+            available_desktop_actions=available_desktop_actions,
+            emotional_concerns=emotional_concerns,
+            practical_stressors=practical_stressors,
+            verbosity=verbosity,
+        )
+
+        # Tier 1: Gemini (Primary)
+        g_turn, inter_id, g_model, g_err = self._call_gemini_models(
+            prompt=prompt,
+            sys_inst=sys_inst,
+            previous_interaction_id=previous_interaction_id,
+        )
+        if g_turn is not None:
+            elapsed = round((time.perf_counter() - started) * 1000.0, 2)
+            self.last_latency_ms = elapsed
+            self.last_fallback_reason = None
+            self.last_provider_used = "gemini"
+            self.last_active_model = g_model or self._model
+            return ProviderGenerationOutcome(
+                turn=g_turn,
+                interaction_id=inter_id,
+                provider_used="gemini",
+                model_used=g_model or self._model,
+                gemini_used=True,
+                openai_used=False,
+                fallback_reason=None,
+                latency_ms=elapsed,
+            )
+
+        # Tier 2: OpenAI Fallback (skip if unit test explicitly injected Gemini mock with no OpenAI key)
+        o_err: str | None = None
+        if self.openai.is_configured():
+            o_turn, o_model, o_ok = self.openai.generate_turn(
+                prompt=prompt,
+                system_instruction=sys_inst,
+                history_messages=history_messages,
+            )
+            if o_ok and o_turn is not None:
+                elapsed = round((time.perf_counter() - started) * 1000.0, 2)
+                self.last_latency_ms = elapsed
+                self.last_fallback_reason = f"openai_fallback_after_{g_err or 'gemini_unavailable'}"
+                self.last_provider_used = "openai"
+                self.last_active_model = o_model or self.openai.model
+                return ProviderGenerationOutcome(
+                    turn=o_turn,
+                    interaction_id=None,
+                    provider_used="openai",
+                    model_used=o_model or self.openai.model,
+                    gemini_used=False,
+                    openai_used=True,
+                    fallback_reason=self.last_fallback_reason,
+                    latency_ms=elapsed,
+                )
+            o_err = self.openai.last_error
+
+        # Tier 3: Local Offline Assistance
+        elapsed = round((time.perf_counter() - started) * 1000.0, 2)
+        if g_err and g_err.startswith("gemini_error:") and not o_err:
+            # Preserve exact existing fallback error reason shape when OpenAI isn't configured.
+            parts = g_err.split(":")
+            reason = f"api_error_fallback:{parts[-1]}"
+        elif g_err == "no_api_key" and not o_err:
+            reason = "no_api_key"
+        elif o_err:
+            reason = f"gemini:{g_err or 'unavailable'} | openai:{o_err}"
+        else:
+            reason = g_err or "offline"
+
+        self.last_latency_ms = elapsed
+        self.last_fallback_reason = reason
+        self.last_provider_used = "local_offline"
+        self.last_active_model = self._model
+        return ProviderGenerationOutcome(
+            turn=None,
+            interaction_id=None,
+            provider_used="local_offline",
+            model_used=self._model,
+            gemini_used=False,
+            openai_used=False,
+            fallback_reason=reason,
+            latency_ms=elapsed,
+        )
 
     def generate_turn(
         self,
@@ -142,62 +342,51 @@ class GeminiClient:
         verbosity: VerbosityLevel = "concise",
         recent_summary: str | None = None,
     ) -> tuple[StructuredGeminiTurn | None, str | None, bool]:
-        """Generate structured Gemini turn; returns (turn, interaction_id, gemini_used)."""
-        started = time.perf_counter()
-        try:
-            client = self._get_client()
-        except Exception as exc:
-            self.last_latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
-            self.last_fallback_reason = f"client_init_error:{type(exc).__name__}"
-            logger.warning("Gemini client init failed (%s); falling back locally.", type(exc).__name__)
-            return None, None, False
-
-        if client is None:
-            self.last_latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
-            self.last_fallback_reason = "no_api_key"
-            return None, None, False
-
-        safe_text = sanitize_user_text_for_llm(user_text)
-        safe_ctx = sanitize_context_for_llm(context)
-        if recent_summary and not previous_interaction_id:
-            safe_ctx["prior_topic"] = sanitize_user_text_for_llm(recent_summary)[:160]
-        prompt = safe_text if not safe_ctx else f"{safe_text}\n\n[Safe session context: {safe_ctx}]"
-        sys_inst = self.build_system_instruction(
+        """Backward-compatible single-provider Gemini wrapper."""
+        res = self.generate_turn_with_fallback(
+            user_text=user_text,
             language=language,
             disc_style=disc_style,
             bace_barriers=bace_barriers,
             available_desktop_actions=available_desktop_actions,
+            context=context,
+            previous_interaction_id=previous_interaction_id,
             emotional_concerns=emotional_concerns,
             practical_stressors=practical_stressors,
             verbosity=verbosity,
+            recent_summary=recent_summary,
         )
+        return res.turn, res.interaction_id, res.gemini_used
 
-        kwargs: dict[str, Any] = {
-            "model": self._model,
-            "input": prompt,
-            "system_instruction": sys_inst,
-            "response_format": {
-                "type": "text",
-                "mime_type": "application/json",
-                "schema": StructuredGeminiTurn.model_json_schema(),
-            },
-            "store": True,
+    def verify_connectivity(self) -> dict[str, Any]:
+        """Verify live Gemini (and OpenAI fallback) connectivity without exposing secrets."""
+        openai_status = self.openai.verify_connectivity()
+        if not self.is_configured():
+            return {
+                "configured": False,
+                "live_connected": False,
+                "model": self._model,
+                "discovered_models": [],
+                "reason": "GEMINI_API_KEY is not configured in .env or environment.",
+                "openai_fallback": openai_status,
+            }
+
+        started = time.perf_counter()
+        discovered = self.discover_models()
+        g_turn, inter_id, g_model, g_err = self._call_gemini_models(
+            prompt="Respond with one calm, short greeting sentence.",
+            sys_inst="You are AURA, a warm non-diagnostic assistant. Respond in JSON.",
+            previous_interaction_id=None,
+        )
+        elapsed = round((time.perf_counter() - started) * 1000.0, 2)
+        return {
+            "configured": True,
+            "live_connected": g_turn is not None,
+            "model": g_model or self._model,
+            "discovered_models_count": len(discovered),
+            "sample_models": discovered[:12],
+            "interaction_id": inter_id,
+            "latency_ms": elapsed,
+            "reason": None if g_turn is not None else (g_err or "fallback_triggered"),
+            "openai_fallback": openai_status,
         }
-        if previous_interaction_id:
-            kwargs["previous_interaction_id"] = previous_interaction_id
-
-        try:
-            interaction = client.interactions.create(**kwargs)
-            self.last_latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
-            output_text = getattr(interaction, "output_text", None)
-            if not output_text:
-                self.last_fallback_reason = "empty_gemini_output"
-                return None, getattr(interaction, "id", None), False
-            parsed = StructuredGeminiTurn.model_validate_json(output_text)
-            self.last_fallback_reason = None
-            return parsed, getattr(interaction, "id", None), True
-        except Exception as exc:
-            self.last_latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
-            self.last_fallback_reason = f"api_error_fallback:{type(exc).__name__}"
-            logger.warning("Gemini API call fell back cleanly (%s): %s", type(exc).__name__, exc)
-            return None, None, False

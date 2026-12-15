@@ -81,6 +81,10 @@ export default function SanctuaryChat({
     screening: null,
     desktopTask: null,
     geminiUsed: false,
+    openaiUsed: false,
+    providerUsed: "local_offline",
+    cloudConsentGranted: false,
+    cloudConsentRequired: false,
   });
 
   const recognitionRef = useRef(null);
@@ -184,6 +188,7 @@ export default function SanctuaryChat({
               baceBarriers: snap.bace_barriers || [],
               emotionalConcerns: snap.emotional_concerns || [],
               practicalStressors: snap.practical_stressors || [],
+              cloudConsentGranted: Boolean(snap.cloud_ai_consent),
               screening: snap.screening || null,
             }));
           }
@@ -316,6 +321,10 @@ export default function SanctuaryChat({
         screening: aiRes.screening || null,
         desktopTask: aiRes.desktop_task || null,
         geminiUsed: Boolean(aiRes.gemini_used),
+        openaiUsed: Boolean(aiRes.openai_used),
+        providerUsed: aiRes.provider_used || (aiRes.gemini_used ? "gemini" : "local_offline"),
+        cloudConsentGranted: Boolean(aiRes.cloud_consent_granted),
+        cloudConsentRequired: Boolean(aiRes.cloud_consent_required),
       });
 
       if (aiRes.session_timer) {
@@ -567,6 +576,29 @@ export default function SanctuaryChat({
     }
   };
 
+  const handleCloudConsent = async (allowCloud) => {
+    if (!services?.ai?.available) return;
+    try {
+      const res = await api.setCloudConsent({
+        sessionId: activeSession.sessionId,
+        cloudAiConsent: allowCloud,
+      });
+      setAiInsights((prev) => ({
+        ...prev,
+        cloudConsentGranted: Boolean(res.cloud_ai_consent),
+        cloudConsentRequired: false,
+      }));
+      onAppendMessage({
+        role: "system",
+        text: res.message,
+        language: currentLang,
+        source: "privacy_consent",
+      });
+    } catch (err) {
+      setSpeechNotice(err.message);
+    }
+  };
+
   const handleSend = (e) => {
     e?.preventDefault();
     submitMessage(inputText, { fromVoice: false });
@@ -687,15 +719,17 @@ export default function SanctuaryChat({
             </span>
             <span
               className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                services?.ai?.geminiConfigured
+                services?.ai?.geminiConfigured || aiInsights.openaiUsed
                   ? "bg-emerald-500/20 text-emerald-200"
                   : "bg-slate-800 text-slate-300"
               }`}
             >
               {services?.ai?.available
-                ? services.ai.geminiConfigured
-                  ? "Gemini Live"
-                  : "Offline Fallback Mode"
+                ? aiInsights.openaiUsed
+                  ? "OpenAI Fallback"
+                  : services.ai.geminiConfigured
+                    ? "Gemini Live"
+                    : "Offline Fallback Mode"
                 : "AI Offline"}
             </span>
           </div>
@@ -899,6 +933,36 @@ export default function SanctuaryChat({
                   {ans.label}
                 </button>
               ))}
+            </div>
+          </div>
+        ) : null}
+
+        {/* Informed Cloud AI Consent Gate (Zero Checkboxes) */}
+        {aiInsights.cloudConsentRequired && !aiInsights.cloudConsentGranted ? (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-amber-950/25 px-3.5 py-2.5 text-xs text-amber-100">
+            <div>
+              <div className="font-semibold text-amber-200">
+                Informed Cloud AI Consent (Privacy Protected)
+              </div>
+              <p className="mt-0.5 text-slate-200">
+                Sensitive patient health details stay strictly on this device unless you consent to Gemini / OpenAI assistance.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleCloudConsent(true)}
+                className="rounded-lg bg-teal-500 px-3 py-1 font-semibold text-slate-950 hover:bg-teal-400"
+              >
+                Allow Consented Cloud AI
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCloudConsent(false)}
+                className="rounded-lg border border-slate-600 bg-slate-900 px-3 py-1 text-slate-200 hover:bg-slate-800"
+              >
+                Keep Strictly Local
+              </button>
             </div>
           </div>
         ) : null}

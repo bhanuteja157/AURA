@@ -75,6 +75,10 @@ class RespondRequest(BaseModel):
         default_factory=dict,
         description="Optional safe turn metadata (e.g., waiting_room_mode, mode, active_minutes).",
     )
+    cloud_consent: bool | None = Field(
+        default=None,
+        description="Optional explicit informed consent override for transmitting sensitive health context to cloud AI.",
+    )
 
 
 class RespondResponse(BaseModel):
@@ -102,10 +106,30 @@ class RespondResponse(BaseModel):
     safebridge: SafeBridgeReferralPayload | None = None
     healthcare_data: dict[str, Any] | None = None
     gemini_used: bool = False
+    openai_used: bool = False
+    provider_used: str = "local_offline"
+    cloud_consent_granted: bool = False
+    cloud_consent_required: bool = False
     fallback_reason: str | None = None
     latency_ms: float | None = None
     model: str = "gemini-4-hydrogen"
     timestamp: str
+
+
+class CloudConsentRequest(BaseModel):
+    """Explicit informed consent update for cloud AI transmission of sensitive patient context."""
+
+    session_id: str = Field(min_length=1, max_length=128)
+    cloud_ai_consent: bool
+
+
+class CloudConsentResponse(BaseModel):
+    """Recorded informed consent state returned to client."""
+
+    session_id: str
+    cloud_ai_consent: bool
+    recorded_at: str
+    message: str
 
 
 class ScreeningStartRequest(BaseModel):

@@ -99,20 +99,23 @@ _STRESSOR_PATTERNS: dict[str, re.Pattern[str]] = {
     "digital_clutter": re.compile(r"\b(?:tabs|distracting|notifications|social media|too many windows|clutter)\b", re.I),
 }
 
+_INDIC_L = r"(?<![^\s,.;:!?'\"()\-\u0964])"
+_INDIC_R = r"(?![^\s,.;:!?'\"()\-\u0964])"
+
 _UNCERTAIN_OR_AMBIGUOUS_RE = re.compile(
     r"(?:\?|\b(?:maybe|perhaps|not sure|unsure|don't know|dont know|do not know|i guess|might|could|should i|let me think|think about it|wait a (?:sec|second|minute|bit)|what happens|explain first|or cancel|or not|shayad|pata nahi|kya karu|teliyadu|gottilla|theriyala|theriyadhu)\b)",
     re.I,
 )
 _CLEAR_APPROVE_RE = re.compile(
-    r"(?:\b(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|please do|do it|sounds good|proceed|approve|approved|confirm|confirmed|haan|ha|theek hai|thik hai|karo|kardo|avunu|cheyyandi|cheyandi|hudu|maadi|madi|aam|aama|sari|seri)\b|हाँ|हां|अवुनु|అవును|ಹೌದು|ஆம்)",
+    rf"(?:\b(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|please do|do it|sounds good|proceed|approve|approved|confirm|confirmed|haan|ha|theek hai|thik hai|karo|kardo|avunu|cheyyandi|cheyandi|hudu|maadi|madi|aam|aama|sari|seri)\b|{_INDIC_L}(?:हाँ|हां|अवुनु|అవును|ಹೌದು|ஆம்){_INDIC_R})",
     re.I,
 )
 _CLEAR_REJECT_RE = re.compile(
-    r"(?:\b(?:no|nope|nah|decline|declined|reject|cancel|stop|don't|dont|do not|never mind|skip it|nahi|na|mat karo|band karo|vaddu|vaddhu|aapu|beda|madi beda|venda|vendam)\b|नहीं|मत करो|వద్దు|ಬೇಡ|வேண்டாம்|வேண்டா)",
+    rf"(?:\b(?:no|nope|nah|decline|declined|reject|cancel|stop|don't|dont|do not|never mind|skip it|nahi|na|mat karo|band karo|vaddu|vaddhu|aapu|beda|madi beda|venda|vendam)\b|{_INDIC_L}(?:नहीं|मत करो|వద్దు|ಬೇಡ|வேண்டாம்|வேண்டா){_INDIC_R})",
     re.I,
 )
 _CLEAR_PAUSE_RE = re.compile(
-    r"(?:\b(?:pause|hold on|hang on|ruko|thairo|aagandi|nillisi|niruthunga|niruthu)\b|रुको|ఆగు|ನಿಲ್ಲಿಸಿ|நிறுத்து)",
+    rf"(?:\b(?:pause|hold on|hang on|ruko|thairo|aagandi|nillisi|niruthunga|niruthu)\b|{_INDIC_L}(?:रुको|ఆగు|ನಿಲ್ಲಿಸಿ|நிறுத்து){_INDIC_R})",
     re.I,
 )
 _CLEAR_RESUME_RE = re.compile(
@@ -433,6 +436,12 @@ def classify_permission_utterance(user_text: str) -> PermissionDecision:
         return "ambiguous"
 
     if has_reject:
+        if (
+            len(text.split()) > 6
+            and not re.search(r"(?:\b(?:cancel|decline|reject|stop|never mind|skip|mat karo|band karo)\b|मत करो|बंद करो)", text, re.I)
+            and re.search(r"(?:नहीं\s+(?:आ|लग|हो|रहा|रही|पा)|don't\s+(?:understand|sleep|feel|know)|do not\s+(?:understand|feel|know))", text, re.I)
+        ):
+            return "unrelated"
         return "reject"
     if has_pause:
         return "pause"

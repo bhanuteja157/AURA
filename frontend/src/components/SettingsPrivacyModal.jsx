@@ -81,9 +81,10 @@ export default function SettingsPrivacyModal({
           {renderBadge("Desktop Agent (8001 / 8000)", services?.desktop)}
           {renderBadge("AI Engine (8002 / 8000)", services?.ai)}
           {services?.ai?.available ? (
-            <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/50 px-3 py-1.5 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/50 px-3 py-1.5 text-[11px]">
               <span className="text-slate-300">
-                AI Model ({services.ai.model || "gemini-4-hydrogen"})
+                Primary: {services.ai.model || "gemini-4-hydrogen"}
+                {services.ai.openaiConfigured ? ` • Fallback: ${services.ai.openaiModel || "gpt-4o-mini"}` : ""}
               </span>
               <span
                 className={
@@ -91,8 +92,10 @@ export default function SettingsPrivacyModal({
                 }
               >
                 {services.ai.geminiConfigured
-                  ? "Live Gemini Key Configured"
-                  : "Offline Fallback Mode (No GEMINI_API_KEY)"}
+                  ? services.ai.openaiConfigured
+                    ? "Gemini + OpenAI Keys Ready"
+                    : "Live Gemini Key Configured"
+                  : "Offline Fallback Mode (No API Key)"}
               </span>
             </div>
           ) : null}

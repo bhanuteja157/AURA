@@ -24,7 +24,7 @@ _DIAGNOSIS_OR_RX_REQUEST_RE = re.compile(
     re.I,
 )
 
-# Private / desktop-sensitive keys that must NEVER be sent to Gemini.
+# Private / desktop-sensitive keys that must NEVER be sent to any cloud LLM.
 _BLOCKED_CONTEXT_KEYS = frozenset(
     {
         "file_path",
@@ -49,7 +49,52 @@ _BLOCKED_CONTEXT_KEYS = frozenset(
     }
 )
 
+_SENSITIVE_PATIENT_CONTEXT_KEYS = frozenset(
+    {
+        "checkin",
+        "symptom_notes",
+        "screening",
+        "screening_summary",
+        "functional_difficulty",
+        "sleep_hours",
+        "mood_score",
+        "patient_id",
+        "patient_alias",
+        "medical_history",
+        "diagnosis",
+        "medication",
+        "intake_answers",
+    }
+)
+
+_SENSITIVE_PATIENT_TEXT_RE = re.compile(
+    r"\b(?:phq[- ]?9|gad[- ]?7|mood\s*score|diagnosis|diagnos(?:ed|is)|prescri(?:bed|ption)|antidepressant|ssri|medication|dosage|panic\s*attacks?|suicidal|self[- ]?harm|depressive\s*(?:disorder|episode)|psychiatrist|therapist\s+notes|medical\s*history|symptom\s*log)\b",
+    re.I,
+)
+
 _PATH_LIKE_RE = re.compile(r"(?:[A-Za-z]:\\[^\s]+|/Users/[^\s]+|/home/[^\s]+|\.env\b)", re.I)
+
+
+def contains_sensitive_patient_info(
+    user_text: str,
+    context: dict[str, Any] | None = None,
+    *,
+    has_recorded_clinical_data: bool = False,
+) -> tuple[bool, list[str]]:
+    """Detect whether turn/context includes sensitive patient health info requiring explicit cloud consent."""
+    reasons: list[str] = []
+    if context:
+        for key in context:
+            if str(key).lower() in _SENSITIVE_PATIENT_CONTEXT_KEYS:
+                reasons.append(f"context:{key}")
+    if _SENSITIVE_PATIENT_TEXT_RE.search(user_text or ""):
+        reasons.append("health_disclosure_text")
+    if has_recorded_clinical_data and any(
+        w in (user_text or "").lower()
+        for w in ("my score", "my screening", "my symptoms", "my check-in", "report", "summary", "doctor")
+    ):
+        reasons.append("recorded_patient_summary")
+    return bool(reasons), reasons
 
 
 def detect_explicit_crisis(text: str) -> bool:
@@ -62,8 +107,12 @@ def requests_diagnosis_or_medication(text: str) -> bool:
     return bool(_DIAGNOSIS_OR_RX_REQUEST_RE.search(text))
 
 
-def sanitize_context_for_llm(context: dict[str, Any] | None) -> dict[str, Any]:
-    """Strip unrelated private desktop files, credentials, and raw paths before sending context to Gemini."""
+def sanitize_context_for_llm(
+    context: dict[str, Any] | None,
+    *,
+    allow_sensitive_patient_fields: bool = False,
+) -> dict[str, Any]:
+    """Strip unrelated private desktop files, credentials, and unconsented PHI before cloud calls."""
     if not context:
         return {}
 
@@ -73,6 +122,8 @@ def sanitize_context_for_llm(context: dict[str, Any] | None) -> dict[str, Any]:
         if lower_key in _BLOCKED_CONTEXT_KEYS or any(
             bad in lower_key for bad in ("secret", "password", "token", "path", "screenshot", "phi")
         ):
+            continue
+        if not allow_sensitive_patient_fields and lower_key in _SENSITIVE_PATIENT_CONTEXT_KEYS:
             continue
         if isinstance(value, str):
             if _PATH_LIKE_RE.search(value):

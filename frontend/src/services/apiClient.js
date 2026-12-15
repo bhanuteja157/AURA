@@ -80,7 +80,9 @@ export async function discoverServices(customConfig = null) {
         available: true,
         mode: "unified:8000",
         geminiConfigured: Boolean(aiHealth?.gemini_configured),
+        openaiConfigured: Boolean(aiHealth?.openai_configured),
         model: aiHealth?.model || "gemini-4-hydrogen",
+        openaiModel: aiHealth?.openai_model || "gpt-4o-mini",
       };
     }
     if (aiHealth && (aiHealth.status === "ok" || aiHealth.service === "ai_engine")) {
@@ -89,10 +91,20 @@ export async function discoverServices(customConfig = null) {
         available: true,
         mode: "standalone:8002",
         geminiConfigured: Boolean(aiHealth?.gemini_configured),
+        openaiConfigured: Boolean(aiHealth?.openai_configured),
         model: aiHealth?.model || "gemini-4-hydrogen",
+        openaiModel: aiHealth?.openai_model || "gpt-4o-mini",
       };
     }
-    return { base: cfg.aiUrl, available: false, mode: "offline", geminiConfigured: false, model: null };
+    return {
+      base: cfg.aiUrl,
+      available: false,
+      mode: "offline",
+      geminiConfigured: false,
+      openaiConfigured: false,
+      model: null,
+      openaiModel: null,
+    };
   };
 
   const resolveHealthcare = () => {
@@ -180,7 +192,15 @@ export function createAuraApi(endpointsState) {
     },
 
     verifyGemini() {
-      return requestJson(aiBase, aiPath("/gemini/verify"), {
+      return requestJson(aiBase, aiPath("/providers/verify"), {
+        service: "ai_engine (8000)",
+      });
+    },
+
+    setCloudConsent({ sessionId, cloudAiConsent }) {
+      return requestJson(aiBase, aiPath("/consent"), {
+        method: "POST",
+        body: { session_id: sessionId, cloud_ai_consent: Boolean(cloudAiConsent) },
         service: "ai_engine (8000)",
       });
     },
