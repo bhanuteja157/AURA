@@ -14,12 +14,12 @@ import {
 } from "lucide-react";
 
 const STATE_BADGE = {
-  proposed: "bg-slate-800 text-slate-200 border-slate-700",
-  accepted: "bg-sky-500/20 text-sky-200 border-sky-400/40",
-  completed: "bg-emerald-500/20 text-emerald-200 border-emerald-400/40",
-  declined: "bg-slate-800/60 text-slate-400 border-slate-700",
-  skipped: "bg-amber-500/15 text-amber-200 border-amber-400/30",
-  rescheduled: "bg-indigo-500/20 text-indigo-200 border-indigo-400/40",
+  proposed: "bg-[#FAF8F2] text-[#4B5850] border-[#D5D3C7]",
+  accepted: "bg-[#E9F0EA] text-[#1F4D36] border-[#A9C2AE]",
+  completed: "bg-emerald-100 text-emerald-900 border-emerald-300",
+  declined: "bg-stone-100 text-stone-500 border-stone-200",
+  skipped: "bg-amber-50 text-amber-800 border-amber-300",
+  rescheduled: "bg-indigo-50 text-indigo-800 border-indigo-200",
 };
 
 export default function SafeBridgePanel({
@@ -41,7 +41,6 @@ export default function SafeBridgePanel({
   const [errorMsg, setErrorMsg] = useState("");
   const [loading, setLoading] = useState(false);
 
-  // Daily check-in form state
   const [moodScore, setMoodScore] = useState(6);
   const [sleepHours, setSleepHours] = useState(6.5);
   const [sleepQuality, setSleepQuality] = useState(3);
@@ -107,10 +106,7 @@ export default function SafeBridgePanel({
     setLoading(true);
     setErrorMsg("");
     try {
-      await api.updateActivityState(activityId, {
-        state: nextState,
-        ...extra,
-      });
+      await api.updateActivityState(activityId, { state: nextState, ...extra });
       await loadAll();
     } catch (err) {
       setErrorMsg(err.message);
@@ -155,15 +151,16 @@ export default function SafeBridgePanel({
 
   if (!services?.healthcare?.available) {
     return (
-      <div className="rounded-2xl border border-amber-500/30 bg-[#0b1628]/90 p-6">
-        <div className="flex items-center gap-3 text-amber-200">
-          <AlertTriangle className="h-5 w-5" />
-          <h2 className="text-base font-semibold">SafeBridge Backend Offline (Port 8003)</h2>
+      <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
+        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-6">
+          <div className="flex items-center gap-3 text-amber-900">
+            <AlertTriangle className="h-5 w-5" />
+            <h2 className="text-base font-semibold">SafeBridge Backend Offline (Port 8003)</h2>
+          </div>
+          <p className="mt-2 text-sm text-[#4B5850]">
+            Start the Healthcare &amp; SafeBridge service to manage adaptive waiting-period plans and check-ins.
+          </p>
         </div>
-        <p className="mt-2 text-sm text-slate-300">
-          Start Tarun’s Healthcare & SafeBridge service (`127.0.0.1:8003`) to manage adaptive
-          waiting-period plans and check-ins.
-        </p>
       </div>
     );
   }
@@ -173,17 +170,16 @@ export default function SafeBridgePanel({
   const progressPct = schedule.length > 0 ? Math.round((completedCount / schedule.length) * 100) : 0;
 
   return (
-    <div className="space-y-5">
-      {/* Header & Adaptive Wait Generator */}
-      <div className="rounded-2xl border border-teal-500/20 bg-[#0b1628]/85 p-5">
+    <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
+      <div className="rounded-2xl border border-[#E5E3D8] bg-white p-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="flex items-center gap-2 text-base font-semibold text-white">
-              <HeartPulse className="h-5 w-5 text-teal-300" />
-              SafeBridge Adaptive Waiting-Period Support
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-400">
-              Natural conversational pacing for 3, 10, 20, or any waiting period — zero patient-facing checkboxes.
+            <h1 className="flex items-center gap-2 text-2xl font-bold text-[#1F2923]">
+              <HeartPulse className="h-6 w-6 text-[#1F4D36]" />
+              SafeBridge Waiting-Period Support
+            </h1>
+            <p className="mt-1 text-xs text-[#525E57]">
+              Gentle, adaptive pacing for 3, 10, 20, or custom clinic waiting periods — no patient checklists or blame.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -196,10 +192,10 @@ export default function SafeBridgePanel({
                   setWaitDays(d);
                   handleCreatePlan(d);
                 }}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
                   plan?.waiting_days === d
-                    ? "bg-teal-500 text-slate-950"
-                    : "border border-slate-700 bg-slate-900 text-slate-200 hover:border-teal-400/50"
+                    ? "bg-[#1F4D36] text-white"
+                    : "border border-[#D5D3C7] bg-[#FAF8F2] text-[#1F2923] hover:border-[#A9C2AE]"
                 }`}
               >
                 {d}-Day Plan
@@ -211,13 +207,13 @@ export default function SafeBridgePanel({
               max={90}
               value={waitDays}
               onChange={(e) => setWaitDays(Number(e.target.value) || 1)}
-              className="w-16 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
+              className="w-16 rounded-lg border border-[#D5D3C7] bg-[#FAF8F2] px-2 py-1.5 text-xs text-[#1F2923]"
             />
             <button
               type="button"
               disabled={loading}
               onClick={() => handleCreatePlan(waitDays)}
-              className="rounded-lg bg-cyan-500/20 px-3 py-1.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/30"
+              className="rounded-lg bg-[#E9F0EA] px-3 py-1.5 text-xs font-semibold text-[#1F4D36] hover:bg-[#D6E5D8] cursor-pointer"
             >
               Build Custom Plan
             </button>
@@ -225,19 +221,19 @@ export default function SafeBridgePanel({
         </div>
 
         {plan ? (
-          <div className="mt-4 rounded-xl border border-slate-800 bg-slate-900/60 p-3.5">
+          <div className="mt-4 rounded-xl border border-[#E5E3D8] bg-[#FAF8F2] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-teal-200">
-                Active Plan <span className="font-mono">{plan.plan_id}</span> • {plan.waiting_days} days ({plan.cadence_label}) • Pace:{" "}
+              <span className="font-medium text-[#1F2923]">
+                Active Plan <span className="font-mono font-semibold text-[#1F4D36]">{plan.plan_id}</span> • {plan.waiting_days} days ({plan.cadence_label}) • Pace:{" "}
                 <strong className="uppercase">{plan.preferred_pace}</strong>
               </span>
-              <span className="text-slate-300">
+              <span className="text-[#525E57]">
                 {completedCount}/{schedule.length} conversations completed ({progressPct}%)
               </span>
             </div>
-            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#E5E3D8]">
               <div
-                className="h-full rounded-full bg-gradient-to-r from-teal-400 to-cyan-400 transition-all duration-500"
+                className="h-full rounded-full bg-[#1F4D36] transition-all duration-500"
                 style={{ width: `${Math.max(progressPct, 4)}%` }}
               />
             </div>
@@ -246,32 +242,29 @@ export default function SafeBridgePanel({
       </div>
 
       {errorMsg ? (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-          {errorMsg}
-        </div>
+        <div className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-800">{errorMsg}</div>
       ) : null}
 
-      {/* Reassessed Affordable Care on Worsening */}
       {reassessedCare.length > 0 ? (
-        <div className="rounded-2xl border border-rose-400/35 bg-rose-950/20 p-4">
+        <div className="rounded-2xl border border-rose-300 bg-rose-50/70 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-2 text-xs font-semibold text-rose-200">
+            <span className="inline-flex items-center gap-2 text-xs font-semibold text-rose-900">
               <ShieldAlert className="h-4 w-4" />
-              Reassessed Affordable Care & Immediate Escalation Ready
+              Reassessed Affordable Care &amp; Immediate Escalation Ready
             </span>
             <button
               type="button"
               onClick={() => onOpenEscalation([], "Connect immediately with Tele-MANAS 14416 or Emergency 112.")}
-              className="rounded-lg bg-rose-500 px-3 py-1 text-xs font-semibold text-white hover:bg-rose-400"
+              className="rounded-lg bg-[#9F1239] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#881337] cursor-pointer"
             >
               Open Tele-MANAS 14416 / 112
             </button>
           </div>
           <div className="mt-2.5 grid gap-2 sm:grid-cols-3">
             {reassessedCare.map((alt) => (
-              <div key={alt.provider_id} className="rounded-xl bg-slate-900/80 p-3 text-xs">
-                <div className="font-semibold text-white">{alt.name}</div>
-                <div className="mt-1 text-teal-300">
+              <div key={alt.provider_id} className="rounded-xl border border-rose-200 bg-white p-3 text-xs">
+                <div className="font-semibold text-[#1F2923]">{alt.name}</div>
+                <div className="mt-1 font-medium text-[#1F4D36]">
                   ₹{alt.fee_inr} (Simulated) • {alt.next_available_days}d wait
                 </div>
               </div>
@@ -280,39 +273,36 @@ export default function SafeBridgePanel({
         </div>
       ) : null}
 
-      <div className="grid gap-5 lg:grid-cols-12">
-        {/* Daily Check-In & Progress Visualization */}
+      <div className="grid gap-6 lg:grid-cols-12">
+        {/* Daily Check-In */}
         <div className="space-y-4 lg:col-span-5">
-          <form
-            onSubmit={handleSubmitCheckin}
-            className="rounded-2xl border border-slate-800 bg-[#0b1628]/85 p-5 space-y-3.5"
-          >
-            <h3 className="text-sm font-semibold text-teal-100">Daily Wellbeing Check-In</h3>
+          <form onSubmit={handleSubmitCheckin} className="space-y-4 rounded-2xl border border-[#E5E3D8] bg-white p-5">
+            <h3 className="text-sm font-semibold text-[#1F2923]">Daily Wellbeing Check-In</h3>
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div>
-                <label className="text-slate-400">Mood (1–10): {moodScore}</label>
+                <label className="font-medium text-[#525E57]">Mood (1–10): {moodScore}</label>
                 <input
                   type="range"
                   min={1}
                   max={10}
                   value={moodScore}
                   onChange={(e) => setMoodScore(Number(e.target.value))}
-                  className="mt-1 w-full accent-teal-400"
+                  className="mt-1 w-full accent-[#1F4D36]"
                 />
               </div>
               <div>
-                <label className="text-slate-400">Difficulty (1–10): {funcDiff}</label>
+                <label className="font-medium text-[#525E57]">Difficulty (1–10): {funcDiff}</label>
                 <input
                   type="range"
                   min={1}
                   max={10}
                   value={funcDiff}
                   onChange={(e) => setFuncDiff(Number(e.target.value))}
-                  className="mt-1 w-full accent-cyan-400"
+                  className="mt-1 w-full accent-[#6F9176]"
                 />
               </div>
               <div>
-                <label className="text-slate-400">Sleep Hours</label>
+                <label className="font-medium text-[#525E57]">Sleep Hours</label>
                 <input
                   type="number"
                   step="0.5"
@@ -320,36 +310,36 @@ export default function SafeBridgePanel({
                   max={24}
                   value={sleepHours}
                   onChange={(e) => setSleepHours(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
+                  className="mt-1 w-full rounded-lg border border-[#D5D3C7] bg-[#FAF8F2] px-2.5 py-1.5 text-[#1F2923]"
                 />
               </div>
               <div>
-                <label className="text-slate-400">Sleep Quality (1–5)</label>
+                <label className="font-medium text-[#525E57]">Sleep Quality (1–5)</label>
                 <input
                   type="number"
                   min={1}
                   max={5}
                   value={sleepQuality}
                   onChange={(e) => setSleepQuality(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
+                  className="mt-1 w-full rounded-lg border border-[#D5D3C7] bg-[#FAF8F2] px-2.5 py-1.5 text-[#1F2923]"
                 />
               </div>
             </div>
 
             <div className="text-xs">
-              <label className="text-slate-400">Overall Difficulty Trend</label>
+              <label className="font-medium text-[#525E57]">Overall Difficulty Trend</label>
               <div className="mt-1.5 grid grid-cols-3 gap-2">
                 {["improving", "stable", "worsening"].map((t) => (
                   <button
                     key={t}
                     type="button"
                     onClick={() => setTrend(t)}
-                    className={`rounded-lg border py-1.5 capitalize transition ${
+                    className={`rounded-lg border py-1.5 font-medium capitalize transition cursor-pointer ${
                       trend === t
                         ? t === "worsening"
-                          ? "border-rose-400 bg-rose-500/20 text-rose-100"
-                          : "border-teal-400 bg-teal-500/20 text-teal-100"
-                        : "border-slate-700 bg-slate-900 text-slate-300"
+                          ? "border-rose-400 bg-rose-50 text-rose-800"
+                          : "border-[#1F4D36] bg-[#E9F0EA] text-[#1F4D36]"
+                        : "border-[#E5E3D8] bg-[#FAF8F2] text-[#525E57]"
                     }`}
                   >
                     {t}
@@ -363,57 +353,50 @@ export default function SafeBridgePanel({
               onChange={(e) => setSymptomNotes(e.target.value)}
               rows={2}
               placeholder="How did sleep or daily tasks feel today?"
-              className="w-full rounded-xl border border-slate-700 bg-slate-900/70 px-3 py-2 text-xs text-white placeholder-slate-400 focus:border-teal-400 focus:outline-none"
+              className="w-full rounded-xl border border-[#D5D3C7] bg-[#FAF8F2] px-3 py-2 text-xs text-[#1F2923] placeholder-stone-400 focus:border-[#1F4D36] focus:bg-white focus:outline-none"
             />
 
             <button
               type="submit"
               disabled={loading}
-              className="w-full rounded-xl bg-teal-500 py-2.5 text-xs font-semibold text-slate-950 hover:bg-teal-400 disabled:opacity-50"
+              className="w-full rounded-xl bg-[#1F4D36] py-2.5 text-xs font-semibold text-white hover:bg-[#163827] disabled:opacity-50 cursor-pointer"
             >
-              Record Check-In & Adapt Plan
+              Record Check-In &amp; Adapt Plan
             </button>
 
             {checkinFeedback?.progress_tracking ? (
-              <div className="rounded-xl border border-teal-500/25 bg-teal-950/30 p-3 text-xs text-teal-100">
-                <div>
+              <div className="rounded-xl border border-[#D4DFD5] bg-[#F2F6F2] p-3 text-xs text-[#1F2923]">
+                <div className="font-semibold text-[#1F4D36]">
                   Avg Mood: {checkinFeedback.progress_tracking.average_mood_score}/10 • Avg Sleep:{" "}
                   {checkinFeedback.progress_tracking.average_sleep_hours}h
                 </div>
-                <p className="mt-1 text-slate-300">
+                <p className="mt-1 text-[#4B5850]">
                   {checkinFeedback.progress_tracking.conversational_followup_cue}
                 </p>
               </div>
             ) : null}
           </form>
 
-          {/* Progress Visualization */}
-          <div className="rounded-2xl border border-slate-800 bg-[#0b1628]/85 p-4">
-            <h3 className="text-sm font-semibold text-teal-100">Wellbeing Trajectory ({checkins.length})</h3>
+          <div className="rounded-2xl border border-[#E5E3D8] bg-white p-5">
+            <h3 className="text-sm font-semibold text-[#1F2923]">Wellbeing Trajectory ({checkins.length})</h3>
             {checkins.length === 0 ? (
-              <p className="mt-2 text-xs text-slate-400">
+              <p className="mt-2 text-xs text-[#525E57]">
                 Submit a check-in above to track mood, sleep hours, and difficulty trends.
               </p>
             ) : (
               <div className="mt-3 space-y-2.5">
                 {checkins.slice(0, 5).map((c) => (
-                  <div key={c.checkin_id} className="rounded-xl bg-slate-900/70 p-2.5 text-xs">
-                    <div className="flex justify-between text-slate-300">
+                  <div key={c.checkin_id} className="rounded-xl border border-[#E5E3D8] bg-[#FAF8F2] p-3 text-xs">
+                    <div className="flex justify-between font-medium text-[#1F2923]">
                       <span>{c.checkin_date} ({c.difficulty_trend})</span>
                       <span>Mood {c.mood_score}/10 • Sleep {c.sleep_hours}h</span>
                     </div>
                     <div className="mt-1.5 grid grid-cols-2 gap-2">
-                      <div className="h-1.5 rounded-full bg-slate-800">
-                        <div
-                          className="h-full rounded-full bg-teal-400"
-                          style={{ width: `${c.mood_score * 10}%` }}
-                        />
+                      <div className="h-1.5 rounded-full bg-[#E5E3D8]">
+                        <div className="h-full rounded-full bg-[#1F4D36]" style={{ width: `${c.mood_score * 10}%` }} />
                       </div>
-                      <div className="h-1.5 rounded-full bg-slate-800">
-                        <div
-                          className="h-full rounded-full bg-amber-400"
-                          style={{ width: `${c.functional_difficulty * 10}%` }}
-                        />
+                      <div className="h-1.5 rounded-full bg-[#E5E3D8]">
+                        <div className="h-full rounded-full bg-amber-600" style={{ width: `${c.functional_difficulty * 10}%` }} />
                       </div>
                     </div>
                   </div>
@@ -423,68 +406,61 @@ export default function SafeBridgePanel({
           </div>
         </div>
 
-        {/* Conversational SafeBridge Activities (NO checkboxes) */}
+        {/* Conversational Activities */}
         <div className="space-y-4 lg:col-span-7">
           {nextInfo?.next_activity ? (
-            <div className="rounded-2xl border border-cyan-400/35 bg-cyan-950/25 p-4">
+            <div className="rounded-2xl border border-[#A9C2AE] bg-[#F2F6F2] p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-cyan-200">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1F4D36]">
                   <Sparkles className="h-4 w-4" />
                   Next Suitable AI Conversation Prompt (Day {nextInfo.next_activity.day_index})
                 </span>
                 {nextInfo.reminder_time ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-cyan-500/20 px-2.5 py-0.5 text-[11px] text-cyan-100">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#1F4D36]">
                     <Clock className="h-3 w-3" /> {nextInfo.reminder_time}
                   </span>
                 ) : null}
               </div>
-              <p className="mt-2 text-sm text-white">{nextInfo.conversation_prompt}</p>
-              <p className="mt-1 text-xs text-slate-300">
+              <p className="mt-2 text-sm font-medium text-[#1F2923]">{nextInfo.conversation_prompt}</p>
+              <p className="mt-1 text-xs text-[#525E57]">
                 Bedtime/Grounding Cue: {nextInfo.next_activity.sleep_or_grounding_cue}
               </p>
             </div>
           ) : null}
 
-          <div className="rounded-2xl border border-slate-800 bg-[#0b1628]/85 p-4">
+          <div className="rounded-2xl border border-[#E5E3D8] bg-white p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-teal-100">
-                Conversational Activities & Reminders
-              </h3>
+              <h3 className="text-sm font-semibold text-[#1F2923]">Conversational Activities &amp; Reminders</h3>
               <div className="flex items-center gap-2 text-xs">
-                <span className="text-slate-400">Reschedule time:</span>
+                <span className="text-[#525E57]">Reschedule time:</span>
                 <input
                   type="time"
                   value={rescheduleTime}
                   onChange={(e) => setRescheduleTime(e.target.value)}
-                  className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                  className="rounded-lg border border-[#D5D3C7] bg-[#FAF8F2] px-2 py-1 text-[#1F2923]"
                 />
               </div>
             </div>
 
             {schedule.length === 0 ? (
-              <p className="mt-3 text-xs text-slate-400">
+              <p className="mt-3 text-xs text-[#525E57]">
                 Select a 3, 10, or 20-day waiting-period plan above to generate adaptive conversational prompts.
               </p>
             ) : (
-              <div className="mt-3 max-h-[460px] space-y-3 overflow-y-auto pr-1">
+              <div className="mt-3 max-h-[480px] space-y-3 overflow-y-auto pr-1">
                 {schedule.map((act) => (
-                  <div
-                    key={act.activity_id}
-                    className="rounded-xl border border-slate-800 bg-slate-900/65 p-3.5"
-                  >
+                  <div key={act.activity_id} className="rounded-xl border border-[#E5E3D8] bg-[#FAF8F2] p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-[#1F2923]">
                         {act.activity_type === "bedtime_routine" ? (
-                          <Moon className="h-3.5 w-3.5 text-indigo-300" />
+                          <Moon className="h-3.5 w-3.5 text-[#1F4D36]" />
                         ) : (
-                          <Sparkles className="h-3.5 w-3.5 text-teal-300" />
+                          <Sparkles className="h-3.5 w-3.5 text-[#1F4D36]" />
                         )}
                         Day {act.day_index}: {act.title}
                       </div>
                       <div className="flex items-center gap-2">
-                        <span className="text-[11px] text-slate-400">
-                          {act.rescheduled_to || act.reminder_time}
-                        </span>
+                        <span className="text-[11px] text-[#525E57]">{act.rescheduled_to || act.reminder_time}</span>
                         <span
                           className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
                             STATE_BADGE[act.state] || STATE_BADGE.proposed
@@ -495,57 +471,51 @@ export default function SafeBridgePanel({
                       </div>
                     </div>
 
-                    <p className="mt-2 text-xs text-slate-200">{act.conversational_prompt}</p>
-                    <p className="mt-1 text-[11px] text-slate-400">
-                      Suggestion: {act.micro_routine_suggestion}
-                    </p>
+                    <p className="mt-2 text-xs text-[#1F2923]">{act.conversational_prompt}</p>
+                    <p className="mt-1 text-[11px] text-[#525E57]">Suggestion: {act.micro_routine_suggestion}</p>
 
                     <div className="mt-3 flex flex-wrap gap-1.5">
                       <button
                         type="button"
                         onClick={() => handleActivityState(act.activity_id, "accepted")}
-                        className="inline-flex items-center gap-1 rounded-lg bg-sky-500/20 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/30"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#A9C2AE] bg-[#E9F0EA] px-2.5 py-1 text-[11px] font-semibold text-[#1F4D36] hover:bg-[#D6E5D8] cursor-pointer"
                       >
                         <CheckCircle2 className="h-3 w-3" /> Accept
                       </button>
                       <button
                         type="button"
                         onClick={() => handleActivityState(act.activity_id, "completed")}
-                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/30"
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#1F4D36] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#163827] cursor-pointer"
                       >
                         <CheckCircle2 className="h-3 w-3" /> Completed
                       </button>
                       <button
                         type="button"
                         onClick={() => handleActivityState(act.activity_id, "declined")}
-                        className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-700"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#D5D3C7] bg-white px-2.5 py-1 text-[11px] text-[#525E57] hover:bg-stone-100 cursor-pointer"
                       >
                         <XCircle className="h-3 w-3" /> Decline gently
                       </button>
                       <button
                         type="button"
                         onClick={() => handleActivityState(act.activity_id, "skipped")}
-                        className="inline-flex items-center gap-1 rounded-lg bg-amber-500/15 px-2.5 py-1 text-[11px] text-amber-200 hover:bg-amber-500/25"
+                        className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] text-amber-800 hover:bg-amber-100 cursor-pointer"
                       >
                         <SkipForward className="h-3 w-3" /> Skip
                       </button>
                       <button
                         type="button"
                         onClick={() =>
-                          handleActivityState(act.activity_id, "rescheduled", {
-                            rescheduled_to: rescheduleTime,
-                          })
+                          handleActivityState(act.activity_id, "rescheduled", { rescheduled_to: rescheduleTime })
                         }
-                        className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/20 px-2.5 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/30"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#D5D3C7] bg-white px-2.5 py-1 text-[11px] text-[#1F2923] hover:bg-[#FAF8F2] cursor-pointer"
                       >
                         <CalendarClock className="h-3 w-3" /> Reschedule ({rescheduleTime})
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
-                          handleActivityState(act.activity_id, act.state, { session_break: true })
-                        }
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                        onClick={() => handleActivityState(act.activity_id, act.state, { session_break: true })}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#D5D3C7] bg-white px-2.5 py-1 text-[11px] text-[#525E57] hover:bg-[#FAF8F2] cursor-pointer"
                       >
                         <Coffee className="h-3 w-3" /> Pause / Break
                       </button>

@@ -770,3 +770,8 @@ export function stopSpeaking() {
     }
   }
 }
+
+export function stopAllVoiceAudio() {
+  stopMicAudioMeter();
+  stopSpeaking();
+}

@@ -24,12 +24,26 @@ afterEach(() => {
 });
 
 describe("AURA Frontend MVP", () => {
-  it("starts directly in an anonymous session without registration and supports 4 languages", async () => {
+  it("renders PS04 healthcare homepage with barriers, patient journey, local photos, and anonymous 5-language chat", () => {
     render(<App />);
+
+    // Homepage hero & barriers (PS04)
+    expect(screen.getByText("Mental healthcare, within your reach.")).toBeInTheDocument();
+    expect(screen.getByText(/PS04 — The Inaccessible Mind/i)).toBeInTheDocument();
+    expect(screen.getByText("Find Professional Care")).toBeInTheDocument();
+    expect(screen.getByText("Cost & Affordability")).toBeInTheDocument();
+    expect(screen.getByText("SafeBridge Waiting Support")).toBeInTheDocument();
+    expect(screen.getByAltText(/sunlit counseling armchair/i)).toBeInTheDocument();
+
+    // Visual 5-step patient journey
+    expect(screen.getByText("Express concerns")).toBeInTheDocument();
+    expect(screen.getByText("Prepare for consultation")).toBeInTheDocument();
+
+    // Navigate to Talk to AURA -> anonymous without registration + 5 languages
+    fireEvent.click(screen.getAllByText("Talk to AURA")[0]);
     expect(screen.getByText("AURA Sanctuary")).toBeInTheDocument();
     expect(screen.getByText(/No registration required/i)).toBeInTheDocument();
 
-    // All 5 languages selectable (including Tamil)
     expect(screen.getAllByText("English").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("हिन्दी")).toBeInTheDocument();
     expect(screen.getByText("ಕನ್ನಡ")).toBeInTheDocument();
@@ -40,14 +54,25 @@ describe("AURA Frontend MVP", () => {
     expect(document.querySelectorAll('input[type="checkbox"]').length).toBe(0);
   });
 
-  it("switches to Quick-Cloak Study Planner mode and restores cleanly", () => {
+  it("switches to Quick-Cloak Study Planner via button and Ctrl+Shift+H while halting speech synthesis", () => {
+    const cancelSpy = vi.fn();
+    window.speechSynthesis = { cancel: cancelSpy, getVoices: () => [] };
+
     render(<App />);
+    fireEvent.click(screen.getAllByText("Talk to AURA")[0]);
+    expect(screen.getByText("AURA Sanctuary")).toBeInTheDocument();
+
     fireEvent.click(screen.getByText("Quick Cloak"));
     expect(screen.getByText("Semester Study Planner")).toBeInTheDocument();
     expect(screen.queryByText("AURA Sanctuary")).not.toBeInTheDocument();
+    expect(cancelSpy).toHaveBeenCalled();
 
     fireEvent.click(screen.getByLabelText("Exit study planner cloak"));
     expect(screen.getByText("AURA Sanctuary")).toBeInTheDocument();
+
+    // Ctrl+Shift+H keyboard shortcut toggles Quick Cloak
+    fireEvent.keyDown(window, { key: "H", ctrlKey: true, shiftKey: true });
+    expect(screen.getByText("Semester Study Planner")).toBeInTheDocument();
   });
 
   it("opens Human Support modal with Tele-MANAS 14416 and Emergency 112", async () => {
@@ -62,6 +87,8 @@ describe("AURA Frontend MVP", () => {
 
   it("does not fabricate AI replies when AI Engine (8002) is offline", async () => {
     render(<App />);
+    fireEvent.click(screen.getAllByText("Talk to AURA")[0]);
+
     const input = screen.getByPlaceholderText(/Share what feels heavy/i);
     fireEvent.change(input, { target: { value: "I feel stressed about exams" } });
     fireEvent.submit(input.closest("form"));
@@ -71,7 +98,7 @@ describe("AURA Frontend MVP", () => {
     });
   });
 
-  it("allows wiping all local session data via Privacy Controls", async () => {
+  it("allows wiping all local session data via Settings & Privacy page", async () => {
     render(<App />);
     fireEvent.click(screen.getByLabelText("Open settings and privacy controls"));
     expect(screen.getByText(/Privacy & Local Data Controls/i)).toBeInTheDocument();
@@ -243,28 +270,22 @@ describe("AURA Frontend MVP", () => {
 
     render(<App />);
 
-    // Wait for discovery to complete cleanly before opening workspace drawer
     await waitFor(() => expect(screen.getByText("2/3 Online")).toBeInTheDocument());
 
-    // 1. Care & Booking (opened from clean slide-over navigation menu)
-    fireEvent.click(screen.getByLabelText("Open navigation menu"));
+    // 1. Care & Booking
     fireEvent.click(screen.getByText("Care & Booking"));
     await waitFor(() => expect(screen.getByText(/NIMHANS Outpatient Psychiatry Clinic/i)).toBeInTheDocument());
     fireEvent.click(screen.getByText("Book Simulated Appointment"));
     await waitFor(() => expect(screen.getByText(/SIM-MEERA1/i)).toBeInTheDocument());
-    fireEvent.click(screen.getByText("Back to Voice Sanctuary"));
 
     // 2. SafeBridge conversational state transition (no checkboxes)
-    fireEvent.click(screen.getByLabelText("Open navigation menu"));
     fireEvent.click(screen.getByText("SafeBridge"));
     await waitFor(() => expect(screen.getByText(/Day 1: Gentle Daily Wellbeing Check-In/i)).toBeInTheDocument());
     expect(document.querySelectorAll('input[type="checkbox"]').length).toBe(0);
     fireEvent.click(screen.getByText("Accept"));
     await waitFor(() => expect(screen.getByText("accepted")).toBeInTheDocument());
-    fireEvent.click(screen.getByText("Back to Voice Sanctuary"));
 
     // 3. Clinical Handoff preview -> approve -> PDF
-    fireEvent.click(screen.getByLabelText("Open navigation menu"));
     fireEvent.click(screen.getByText("Clinical Handoff"));
     fireEvent.click(screen.getByText("Preview Clinical Summary"));
     await waitFor(() => expect(screen.getByText(/hdraft_meera/i)).toBeInTheDocument());
@@ -272,10 +293,8 @@ describe("AURA Frontend MVP", () => {
     await waitFor(() => expect(screen.getByText(/Patient Approved/i)).toBeInTheDocument());
     fireEvent.click(screen.getByText("Generate 1-Page Handoff PDF"));
     await waitFor(() => expect(screen.getByText("Download 1-Page PDF")).toBeInTheDocument());
-    fireEvent.click(screen.getByText("Back to Voice Sanctuary"));
 
     // 4. Desktop Companion consent flow
-    fireEvent.click(screen.getByLabelText("Open navigation menu"));
     fireEvent.click(screen.getByText("Desktop Companion"));
     await waitFor(() => expect(screen.getByText("Propose Calm Minimize")).toBeInTheDocument());
     fireEvent.click(screen.getByText("Propose Calm Minimize"));
@@ -343,7 +362,7 @@ describe("AURA Frontend MVP", () => {
         });
       }
       if (url.includes("/api/ai/health")) {
-        return mockJson({ status: "ok", service: "ai_engine", gemini_configured: false, model: "gemini-4-hydrogen" });
+        return mockJson({ status: "ok", gemini_configured: false, model: "gemini-4-hydrogen" });
       }
       if (url.includes("/api/desktop/session")) {
         return mockJson({ break_recommended: false, conversation_paused: false, state: "active" });
@@ -387,13 +406,13 @@ describe("AURA Frontend MVP", () => {
 
     render(<App />);
     await waitFor(() => expect(screen.getByText("3/3 Online")).toBeInTheDocument());
+    fireEvent.click(screen.getAllByText("Talk to AURA")[0]);
     expect(screen.getByText("Offline Fallback Mode")).toBeInTheDocument();
 
-    // Tap primary Voice Orb -> start authorized hands-free voice session
+    // Tap primary Voice Companion -> start authorized hands-free voice session
     fireEvent.click(screen.getByLabelText("Start voice input"));
     expect(recognitionInstances.length).toBe(1);
 
-    // Emit final transcript -> automatically dispatches to AI without clicking Send
     const rec1 = recognitionInstances[0];
     rec1.onresult({
       resultIndex: 0,
@@ -403,11 +422,9 @@ describe("AURA Frontend MVP", () => {
     await waitFor(() => expect(screen.getByText(/Desktop Consent Request/i)).toBeInTheDocument());
     expect(spokenUtterances.length).toBeGreaterThanOrEqual(1);
 
-    // Finish TTS playback and wait for automatic listening resumption
     spokenUtterances[spokenUtterances.length - 1].onend();
     await waitFor(() => expect(recognitionInstances.length).toBeGreaterThanOrEqual(2), { timeout: 2000 });
 
-    // Self-echo emitted right after TTS must be filtered out instead of sent to backend
     const callsBeforeEcho = global.fetch.mock.calls.filter(([u]) => u.includes("/api/ai/respond")).length;
     const rec2 = recognitionInstances[recognitionInstances.length - 1];
     rec2.onresult({
@@ -419,13 +436,11 @@ describe("AURA Frontend MVP", () => {
     });
     expect(global.fetch.mock.calls.filter(([u]) => u.includes("/api/ai/respond")).length).toBe(callsBeforeEcho);
 
-    // Mute and unmute mic controls + stop button work cleanly
     fireEvent.click(screen.getByText("Mute Mic"));
     expect(screen.getByText("Mic Muted")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Yes, Go Ahead"));
     await waitFor(() => expect(screen.getByText(/Opened Notepad cleanly/i)).toBeInTheDocument());
 
-    // Verify no patient-facing checkboxes exist across voice/desktop/screening flows
     expect(document.querySelectorAll('input[type="checkbox"]').length).toBe(0);
   });
 
@@ -503,6 +518,7 @@ describe("AURA Frontend MVP", () => {
 
     render(<App />);
     await waitFor(() => expect(screen.getByText("3/3 Online")).toBeInTheDocument());
+    fireEvent.click(screen.getAllByText("Talk to AURA")[0]);
 
     const input = screen.getByPlaceholderText(/Share what feels heavy/i);
     fireEvent.change(input, {
@@ -588,6 +604,7 @@ describe("AURA Frontend MVP", () => {
     });
 
     render(<App />);
+    fireEvent.click(screen.getAllByText("Talk to AURA")[0]);
     await waitFor(() => expect(screen.getByText("Gemini Live")).toBeInTheDocument());
 
     const input = screen.getByPlaceholderText(/Share what feels heavy/i);
@@ -602,7 +619,6 @@ describe("AURA Frontend MVP", () => {
   });
 
   it("loads voices on voiceschanged, blocks wrong-language browser TTS, and plays consented Gemini TTS", async () => {
-    // 1. Strict regional voice selection never substitutes English voices for Indic scripts.
     const onlyEnglishVoices = [
       { lang: "en-US", name: "US English" },
       { lang: "en-IN", name: "Microsoft Heera - English (India)" },
@@ -613,7 +629,6 @@ describe("AURA Frontend MVP", () => {
     expect(selectVoiceForLanguage(onlyEnglishVoices, "te")).toBeNull();
     expect(selectVoiceForLanguage(onlyEnglishVoices, "ta")).toBeNull();
 
-    // 2. Dynamic `voiceschanged` discovery + SpeechRecognition locale switching + Gemini TTS fallback.
     const recognitionInstances = [];
     class MockRec {
       constructor() {
@@ -705,9 +720,9 @@ describe("AURA Frontend MVP", () => {
     });
 
     render(<App />);
+    fireEvent.click(screen.getAllByText("Talk to AURA")[0]);
     await waitFor(() => expect(screen.getByText("Gemini Live")).toBeInTheDocument());
 
-    // Start mic in English, then simulate async browser voiceschanged loading en-IN + hi-IN
     fireEvent.click(screen.getByLabelText("Start voice input"));
     expect(recognitionInstances[0].lang).toBe("en-IN");
 
@@ -717,7 +732,6 @@ describe("AURA Frontend MVP", () => {
     ];
     listeners.get("voiceschanged")?.();
 
-    // Switch to Tamil (ta-IN has NO browser voice) -> mic immediately re-binds to ta-IN
     fireEvent.click(screen.getByText("தமிழ்"));
     expect(recognitionInstances[recognitionInstances.length - 1].lang).toBe("ta-IN");
 
@@ -725,12 +739,10 @@ describe("AURA Frontend MVP", () => {
     fireEvent.change(input, { target: { value: "பயம்" } });
     fireEvent.submit(input.closest("form"));
 
-    // Must NOT use English/Hindi browser speech for Tamil, and MUST ask consent before cloud Gemini TTS
     await waitFor(() => expect(screen.getByText("Allow Consented Cloud AI")).toBeInTheDocument());
     expect(spokenLocal.length).toBe(0);
     expect(ttsRequests.length).toBe(0);
 
-    // Grant consent -> replays Tamil reply automatically through /api/ai/tts WAV playback
     fireEvent.click(screen.getByText("Allow Consented Cloud AI"));
     await waitFor(() => expect(ttsRequests.length).toBe(1));
     expect(ttsRequests[0].language).toBe("ta");
@@ -738,15 +750,17 @@ describe("AURA Frontend MVP", () => {
     await waitFor(() => expect(audioPlayedSrcs.length).toBe(1));
   });
 
-  it("renders minimal fullscreen voice-first sanctuary with audio-reactive states and collapsible drawers", async () => {
+  it("renders Mental Wellbeing Resources page and compact 3D avatar states cleanly", async () => {
     const { container } = render(<App />);
 
-    // Dashboard panels stay hidden from main fullscreen stage until explicitly opened
-    expect(screen.queryByText("Book Simulated Appointment")).not.toBeInTheDocument();
-    expect(screen.queryByText("SafeBridge Adaptive Bridge")).not.toBeInTheDocument();
-    expect(screen.queryByText("Conversation History")).not.toBeInTheDocument();
+    // Open Mental Wellbeing Resources page
+    fireEvent.click(screen.getByText("Mental Wellbeing Resources"));
+    expect(screen.getByText("Guided 4-4-6 Calming Breath")).toBeInTheDocument();
+    expect(screen.getByText("5-4-3-2-1 Sensory Grounding")).toBeInTheDocument();
+    expect(screen.getAllByText(/Tele-MANAS/i).length).toBeGreaterThanOrEqual(1);
 
-    // Audio-reactive meter and orb state indicator exist cleanly
+    // Open Talk to AURA -> compact avatar + audio-reactive states + zero checkboxes
+    fireEvent.click(screen.getAllByText("Talk to AURA")[0]);
     const orbContainer = container.querySelector("[data-orb-state]");
     expect(orbContainer?.getAttribute("data-orb-state")).toBe("idle");
     expect(screen.getByTestId("audio-reactive-spectrum")).toBeInTheDocument();
@@ -756,19 +770,8 @@ describe("AURA Frontend MVP", () => {
     expect(metrics.active).toBe(true);
     expect(metrics.level).toBeGreaterThanOrEqual(0.8);
 
-    // Mute flips orb cleanly to muted state
     fireEvent.click(screen.getByText("Mute Mic"));
     expect(container.querySelector("[data-orb-state]")?.getAttribute("data-orb-state")).toBe("muted");
-
-    // Conversation History opens cleanly in slide-over drawer
-    fireEvent.click(screen.getByLabelText("Open conversation history"));
-    expect(screen.getByText("Conversation History")).toBeInTheDocument();
-    fireEvent.click(screen.getByLabelText("Close conversation history"));
-
-    // Navigation drawer opens workspace links and hides cleanly
-    fireEvent.click(screen.getByLabelText("Open navigation menu"));
-    expect(screen.getByText("Care & Booking")).toBeInTheDocument();
-    expect(screen.getByText("Desktop Companion")).toBeInTheDocument();
     expect(document.querySelectorAll('input[type="checkbox"]').length).toBe(0);
   });
 });

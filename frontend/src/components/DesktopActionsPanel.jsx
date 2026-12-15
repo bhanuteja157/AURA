@@ -129,44 +129,46 @@ export default function DesktopActionsPanel({ api, services, sessionId }) {
 
   if (!services?.desktop?.available) {
     return (
-      <div className="rounded-2xl border border-amber-500/30 bg-[#0b1628]/90 p-6">
-        <div className="flex items-center gap-3 text-amber-200">
-          <AlertTriangle className="h-5 w-5" />
-          <h2 className="text-base font-semibold">Desktop Agent Offline (Port 8001 / 8000)</h2>
+      <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
+        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-6">
+          <div className="flex items-center gap-3 text-amber-900">
+            <AlertTriangle className="h-5 w-5" />
+            <h2 className="text-base font-semibold">Desktop Agent Offline (Port 8001 / 8000)</h2>
+          </div>
+          <p className="mt-2 text-sm text-[#4B5850]">
+            Desktop automation proposals, Calm Workspace, Night Wind-Down, and session timers require the
+            Desktop Agent on `127.0.0.1:8000` (or standalone port `8001`). AURA never simulates execution
+            without backend confirmation.
+          </p>
         </div>
-        <p className="mt-2 text-sm text-slate-300">
-          Desktop automation proposals, Calm Workspace, Night Wind-Down, and session timers
-          require Bhanu’s Desktop Agent (`127.0.0.1:8001` or unified `127.0.0.1:8000`). AURA never
-          fabricates desktop execution when the backend is unavailable.
-        </p>
       </div>
     );
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-teal-500/20 bg-[#0b1628]/85 p-5">
+    <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#E5E3D8] bg-white p-6">
         <div>
-          <h2 className="flex items-center gap-2 text-base font-semibold text-white">
-            <Monitor className="h-5 w-5 text-teal-300" />
-            Permission-Based Desktop Companion
-          </h2>
-          <p className="mt-0.5 text-xs text-slate-400">
-            Every desktop action uses a single-use 120s approval token. Nothing executes without your confirmation.
+          <h1 className="flex items-center gap-2 text-2xl font-bold text-[#1F2923]">
+            <Monitor className="h-6 w-6 text-[#1F4D36]" />
+            Desktop Companion &amp; Study Pacing
+          </h1>
+          <p className="mt-1 text-xs text-[#525E57]">
+            Every action requires an explicit single-use 120s approval token. Credentials and arbitrary shell commands are always blocked.
           </p>
         </div>
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={loadDesktopState}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:border-teal-400/50"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#D5D3C7] bg-[#FAF8F2] px-3 py-2 text-xs font-medium text-[#1F2923] hover:bg-[#E9F0EA] cursor-pointer"
           >
             <RefreshCw className="h-3.5 w-3.5" /> Refresh
           </button>
           <button
             type="button"
             onClick={handleEmergencyStop}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#9F1239] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#881337] cursor-pointer"
           >
             <OctagonAlert className="h-3.5 w-3.5" /> Emergency Stop
           </button>
@@ -174,35 +176,32 @@ export default function DesktopActionsPanel({ api, services, sessionId }) {
       </div>
 
       {errorMsg ? (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-          {errorMsg}
-        </div>
+        <div className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-800">{errorMsg}</div>
       ) : null}
 
-      {/* Pending Proposal Approval Gate */}
       {pendingProposal ? (
-        <div className="rounded-2xl border border-teal-400/50 bg-teal-950/35 p-5 shadow-lg">
+        <div className="rounded-2xl border-2 border-[#1F4D36] bg-[#F2F6F2] p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="rounded-full bg-teal-500/20 px-3 py-0.5 text-xs font-semibold text-teal-200">
+            <span className="rounded-full bg-[#1F4D36] px-3 py-0.5 text-xs font-semibold text-white">
               Approval Required ({pendingProposal.risk_level} risk • {pendingProposal.expires_in_seconds}s TTL)
             </span>
-            <span className="font-mono text-[11px] text-slate-400">{pendingProposal.proposal_id}</span>
+            <span className="font-mono text-[11px] text-[#525E57]">{pendingProposal.proposal_id}</span>
           </div>
-          <p className="mt-3 text-sm font-medium text-white">{pendingProposal.human_summary}</p>
+          <p className="mt-3 text-sm font-semibold text-[#1F2923]">{pendingProposal.human_summary}</p>
           <div className="mt-4 flex flex-wrap gap-2">
             <button
               type="button"
               disabled={loading}
               onClick={() => handleDecision(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-teal-400"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1F4D36] px-4 py-2 text-xs font-semibold text-white hover:bg-[#163827] cursor-pointer"
             >
-              <ShieldCheck className="h-4 w-4" /> Approve & Execute
+              <ShieldCheck className="h-4 w-4" /> Approve &amp; Execute
             </button>
             <button
               type="button"
               disabled={loading}
               onClick={() => handleDecision(false)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/25"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-white px-4 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-50 cursor-pointer"
             >
               <ShieldX className="h-4 w-4" /> Reject Action
             </button>
@@ -211,22 +210,19 @@ export default function DesktopActionsPanel({ api, services, sessionId }) {
       ) : null}
 
       {actionResult ? (
-        <div className="rounded-xl border border-slate-700 bg-slate-900/70 p-4 text-xs text-slate-200">
-          <div className="font-semibold text-teal-200">
-            Desktop Result: {actionResult.status}
-          </div>
-          <p className="mt-1 text-slate-300">{actionResult.human_summary || actionResult.message}</p>
+        <div className="rounded-xl border border-[#A9C2AE] bg-[#F2F6F2] p-4 text-xs text-[#1F2923]">
+          <div className="font-semibold text-[#1F4D36]">Desktop Result: {actionResult.status}</div>
+          <p className="mt-1 text-[#4B5850]">{actionResult.human_summary || actionResult.message}</p>
         </div>
       ) : null}
 
       <div className="grid gap-4 md:grid-cols-3">
-        {/* Calm Workspace Card */}
-        <div className="rounded-2xl border border-slate-800 bg-[#0b1628]/85 p-4">
-          <div className="flex items-center gap-2 text-sm font-semibold text-teal-100">
-            <Sparkles className="h-4 w-4 text-teal-300" />
+        <div className="rounded-2xl border border-[#E5E3D8] bg-white p-5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[#1F2923]">
+            <Sparkles className="h-4 w-4 text-[#1F4D36]" />
             Calm Workspace Mode
           </div>
-          <p className="mt-2 text-xs text-slate-300">
+          <p className="mt-2 text-xs text-[#525E57]">
             {calmData
               ? `Distracting windows detected: ${calmData.distracting_count ?? 0}. Unsaved work is preserved.`
               : "Loading workspace scan..."}
@@ -235,27 +231,26 @@ export default function DesktopActionsPanel({ api, services, sessionId }) {
             <button
               type="button"
               onClick={() => proposeAction("calm_minimize", "", "Minimize distracting windows safely")}
-              className="rounded-lg bg-teal-500/20 px-3 py-1.5 text-xs font-medium text-teal-200 hover:bg-teal-500/30"
+              className="rounded-lg bg-[#E9F0EA] px-3 py-1.5 text-xs font-semibold text-[#1F4D36] hover:bg-[#D6E5D8] cursor-pointer"
             >
               Propose Calm Minimize
             </button>
             <button
               type="button"
               onClick={() => proposeAction("calm_restore", "", "Restore previously minimized windows")}
-              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              className="rounded-lg border border-[#D5D3C7] px-3 py-1.5 text-xs font-medium text-[#4B5850] hover:bg-[#FAF8F2] cursor-pointer"
             >
               Propose Restore
             </button>
           </div>
         </div>
 
-        {/* Night Wind-Down Card */}
-        <div className="rounded-2xl border border-slate-800 bg-[#0b1628]/85 p-4">
-          <div className="flex items-center gap-2 text-sm font-semibold text-teal-100">
-            <Moon className="h-4 w-4 text-indigo-300" />
-            Night Wind-Down & Bedtime
+        <div className="rounded-2xl border border-[#E5E3D8] bg-white p-5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[#1F2923]">
+            <Moon className="h-4 w-4 text-[#1F4D36]" />
+            Night Wind-Down &amp; Bedtime
           </div>
-          <p className="mt-2 text-xs text-slate-300">
+          <p className="mt-2 text-xs text-[#525E57]">
             {winddownData
               ? `Night window: ${winddownData.is_night_time ? "Active" : "Daytime"} • Brightness control: ${winddownData.brightness_supported ? "Supported" : "Not available"}`
               : "Checking local night status..."}
@@ -269,64 +264,63 @@ export default function DesktopActionsPanel({ api, services, sessionId }) {
                   minimize_distractions: true,
                 })
               }
-              className="rounded-lg bg-indigo-500/20 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-500/30"
+              className="rounded-lg bg-[#E9F0EA] px-3 py-1.5 text-xs font-semibold text-[#1F4D36] hover:bg-[#D6E5D8] cursor-pointer"
             >
               Propose Wind-Down
             </button>
             <button
               type="button"
               onClick={() => proposeAction("revert_night_winddown", "", "Revert Night Wind-Down")}
-              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              className="rounded-lg border border-[#D5D3C7] px-3 py-1.5 text-xs font-medium text-[#4B5850] hover:bg-[#FAF8F2] cursor-pointer"
             >
               Revert
             </button>
           </div>
         </div>
 
-        {/* Session Focus & Break Timer */}
-        <div className="rounded-2xl border border-slate-800 bg-[#0b1628]/85 p-4">
-          <div className="flex items-center gap-2 text-sm font-semibold text-teal-100">
-            <Clock className="h-4 w-4 text-cyan-300" />
+        <div className="rounded-2xl border border-[#E5E3D8] bg-white p-5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[#1F2923]">
+            <Clock className="h-4 w-4 text-[#1F4D36]" />
             Session Break Timer
           </div>
-          <p className="mt-2 text-xs text-slate-300">
+          <p className="mt-2 text-xs text-[#525E57]">
             {timerData
               ? `Break recommended: ${timerData.break_recommended ? "Yes" : "No"} • Paused: ${timerData.conversation_paused ? "Yes" : "No"}`
               : "Loading focus timer..."}
           </p>
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div className="mt-4 flex flex-wrap gap-1.5">
             <button
               type="button"
               onClick={() => handleTimerAction("start_session")}
-              className="rounded-lg bg-cyan-500/20 px-2.5 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/30"
+              className="rounded-lg bg-[#E9F0EA] px-2.5 py-1.5 text-xs font-semibold text-[#1F4D36] hover:bg-[#D6E5D8] cursor-pointer"
             >
               Start Focus
             </button>
             <button
               type="button"
               onClick={() => handleTimerAction("start_break")}
-              className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+              className="rounded-lg border border-[#D5D3C7] px-2.5 py-1.5 text-xs font-medium text-[#1F2923] hover:bg-[#FAF8F2] cursor-pointer"
             >
               5m Break
             </button>
             <button
               type="button"
               onClick={() => handleTimerAction("pause")}
-              className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+              className="rounded-lg border border-[#D5D3C7] px-2.5 py-1.5 text-xs font-medium text-[#1F2923] hover:bg-[#FAF8F2] cursor-pointer"
             >
               Pause
             </button>
             <button
               type="button"
               onClick={() => handleTimerAction("cancel")}
-              className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+              className="rounded-lg border border-[#D5D3C7] px-2.5 py-1.5 text-xs font-medium text-[#1F2923] hover:bg-[#FAF8F2] cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={() => handleTimerAction("resume_conversation")}
-              className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+              className="rounded-lg border border-[#D5D3C7] px-2.5 py-1.5 text-xs font-medium text-[#1F2923] hover:bg-[#FAF8F2] cursor-pointer"
             >
               Resume
             </button>
@@ -334,16 +328,15 @@ export default function DesktopActionsPanel({ api, services, sessionId }) {
         </div>
       </div>
 
-      {/* Cognitive Offloading (15-min Chunks, Read-Only Originals) */}
-      <div className="rounded-2xl border border-slate-800 bg-[#0b1628]/85 p-4">
+      <div className="rounded-2xl border border-[#E5E3D8] bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2 text-sm font-semibold text-teal-100">
-              <BookOpen className="h-4 w-4 text-teal-300" />
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#1F2923]">
+              <BookOpen className="h-4 w-4 text-[#1F4D36]" />
               Cognitive Offloading (15-Minute Chunks)
             </div>
-            <p className="mt-1 text-xs text-slate-300">
-              Inspects an approved folder read-only and creates non-destructive 15-minute study notes &amp; schedules in your workspace.
+            <p className="mt-1 text-xs text-[#525E57]">
+              Inspects a user-approved folder read-only and drafts calm 15-minute study schedules without changing originals.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -351,7 +344,7 @@ export default function DesktopActionsPanel({ api, services, sessionId }) {
               aria-label="Approved folder for cognitive offloading"
               value={offloadFolder}
               onChange={(e) => setOffloadFolder(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+              className="rounded-lg border border-[#D5D3C7] bg-[#FAF8F2] px-2.5 py-1.5 text-xs text-[#1F2923]"
             >
               <option value="documents">Documents</option>
               <option value="desktop">Desktop</option>
@@ -367,7 +360,7 @@ export default function DesktopActionsPanel({ api, services, sessionId }) {
                   `Inspect '${offloadFolder}' read-only and create a 15-minute study plan`
                 )
               }
-              className="rounded-lg bg-teal-500/20 px-3 py-1.5 text-xs font-medium text-teal-200 hover:bg-teal-500/30"
+              className="rounded-lg bg-[#1F4D36] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#163827] cursor-pointer"
             >
               Propose Cognitive Offload
             </button>
@@ -375,19 +368,18 @@ export default function DesktopActionsPanel({ api, services, sessionId }) {
         </div>
       </div>
 
-      {/* Quick Safe Proposal Buttons */}
-      <div className="rounded-2xl border border-slate-800 bg-[#0b1628]/85 p-4">
+      <div className="rounded-2xl border border-[#E5E3D8] bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs text-slate-300">
+          <div className="text-xs text-[#525E57]">
             Active Foreground Window:{" "}
-            <span className="font-medium text-white">
+            <span className="font-semibold text-[#1F2923]">
               {statusData?.active_window?.title || statusData?.system?.platform || "Connected"}
             </span>
           </div>
           <button
             type="button"
             onClick={() => proposeAction("open_app", "notepad", "Open Notepad for private reflection")}
-            className="rounded-lg border border-teal-500/30 bg-teal-500/10 px-3 py-1.5 text-xs font-medium text-teal-200 hover:bg-teal-500/20"
+            className="rounded-lg border border-[#D4DFD5] bg-[#F2F6F2] px-3 py-1.5 text-xs font-semibold text-[#1F4D36] hover:bg-[#E9F0EA] cursor-pointer"
           >
             Propose Opening Notepad
           </button>

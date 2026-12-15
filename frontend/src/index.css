@@ -2,98 +2,106 @@
 
 @layer base {
   :root {
-    color-scheme: dark;
+    color-scheme: light;
+    --aura-ivory: #FFFFF0;
+    --aura-offwhite: #FAF8F2;
+    --aura-surface: #FFFFFF;
+    --aura-sage-50: #F2F6F2;
+    --aura-sage-100: #E4ECE5;
+    --aura-sage-300: #A9C2AE;
+    --aura-sage-500: #6F9176;
+    --aura-forest: #1F4D36;
+    --aura-forest-hover: #163827;
+    --aura-charcoal: #1F2923;
+    --aura-muted: #525E57;
+    --aura-border: #E5E3D8;
   }
 
   html,
   body,
   #root {
-    height: 100%;
+    min-height: 100%;
     margin: 0;
     padding: 0;
   }
 
   body {
-    font-family: "Inter", "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    background-color: #030712;
-    color: #e2e8f0;
+    font-family: "Inter", "Source Sans 3", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background-color: #FFFFF0;
+    color: #1F2923;
     overflow-x: hidden;
   }
 }
 
-@keyframes aura-breathe {
+/* Subtle gentle fallback orb animations for constrained/non-WebGL browsers */
+@keyframes healthcare-breathe {
   0%, 100% {
     transform: scale(1);
-    box-shadow: 0 0 46px rgba(45, 212, 191, 0.25), inset 0 0 34px rgba(45, 212, 191, 0.16);
+    box-shadow: 0 4px 18px rgba(31, 77, 54, 0.14);
   }
   50% {
-    transform: scale(1.05);
-    box-shadow: 0 0 74px rgba(45, 212, 191, 0.4), inset 0 0 44px rgba(94, 234, 212, 0.24);
+    transform: scale(1.04);
+    box-shadow: 0 8px 24px rgba(111, 145, 118, 0.24);
   }
 }
 
-@keyframes aura-listen {
+@keyframes healthcare-listen {
   0%, 100% {
-    transform: scale(1.02);
-    box-shadow: 0 0 58px rgba(56, 189, 248, 0.45), 0 0 110px rgba(45, 212, 191, 0.25);
+    transform: scale(1.01);
+    box-shadow: 0 0 0 4px rgba(111, 145, 118, 0.18);
   }
   50% {
-    transform: scale(1.09);
-    box-shadow: 0 0 90px rgba(56, 189, 248, 0.65), 0 0 140px rgba(45, 212, 191, 0.36);
+    transform: scale(1.06);
+    box-shadow: 0 0 0 10px rgba(31, 77, 54, 0.15);
   }
 }
 
-@keyframes aura-think {
+@keyframes healthcare-think {
   0% {
-    transform: scale(1) rotate(0deg);
-    box-shadow: 0 0 52px rgba(129, 140, 248, 0.35), 0 0 92px rgba(45, 212, 191, 0.22);
+    transform: rotate(0deg) scale(1.0);
   }
   50% {
-    transform: scale(1.04) rotate(180deg);
-    box-shadow: 0 0 70px rgba(129, 140, 248, 0.48), 0 0 115px rgba(45, 212, 191, 0.3);
+    transform: rotate(180deg) scale(1.03);
   }
   100% {
-    transform: scale(1) rotate(360deg);
-    box-shadow: 0 0 52px rgba(129, 140, 248, 0.35), 0 0 92px rgba(45, 212, 191, 0.22);
+    transform: rotate(360deg) scale(1.0);
   }
 }
 
-@keyframes aura-speak {
+@keyframes healthcare-speak {
   0%, 100% {
-    transform: scale(1.02);
-    box-shadow: 0 0 52px rgba(52, 211, 153, 0.4), 0 0 102px rgba(45, 212, 191, 0.24);
+    transform: scale(1.01);
   }
   50% {
-    transform: scale(1.08);
-    box-shadow: 0 0 88px rgba(52, 211, 153, 0.58), 0 0 132px rgba(45, 212, 191, 0.36);
+    transform: scale(1.07);
   }
 }
 
 .orb-idle {
-  animation: aura-breathe 5.6s ease-in-out infinite;
+  animation: healthcare-breathe 4.8s ease-in-out infinite;
 }
 .orb-listening {
-  animation: aura-listen 1.5s ease-in-out infinite;
+  animation: healthcare-listen 1.6s ease-in-out infinite;
 }
 .orb-thinking {
-  animation: aura-think 4s linear infinite;
+  animation: healthcare-think 3.6s linear infinite;
 }
 .orb-speaking {
-  animation: aura-speak 1.1s ease-in-out infinite;
+  animation: healthcare-speak 1.1s ease-in-out infinite;
 }
 
-/* Custom minimal scrollbar */
+/* Clean neutral scrollbars */
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: transparent;
+  background: #FAF8F2;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(45, 212, 191, 0.24);
+  background: #C7D4C9;
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(45, 212, 191, 0.45);
+  background: #9BB29F;
 }

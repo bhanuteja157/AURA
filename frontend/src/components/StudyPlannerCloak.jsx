@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { BookOpen, Calendar, Clock, Play, Pause, RotateCcw, Shield } from "lucide-react";
+import { stopAllVoiceAudio } from "../services/speechService";
 
 const SAMPLE_COURSES = [
   { code: "CS302", title: "Operating Systems & Concurrency", nextDue: "Lab 4: Thread Scheduling — Thu 5:00 PM", hoursLeft: "3.5 hrs" },
@@ -15,6 +16,7 @@ export default function StudyPlannerCloak({ onExitCloak }) {
   );
 
   useEffect(() => {
+    stopAllVoiceAudio();
     const prevTitle = document.title;
     document.title = "Semester Study Planner — Focus & Timetable";
     return () => {

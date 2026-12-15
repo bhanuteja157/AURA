@@ -3,7 +3,7 @@ import { Canvas, useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { getAudioMetrics } from "../services/speechService";
 
-const VERTEX_SHADER = /* glsl */ `
+const CHEST_ORB_VERTEX = /* glsl */ `
   uniform float uTime;
   uniform float uAmp;
   uniform float uFreq;
@@ -15,37 +15,30 @@ const VERTEX_SHADER = /* glsl */ `
   varying vec3 vViewDir;
   varying float vDisplacement;
 
-  // Compact 3D harmonic simplex-like flow wave function optimized for 60 FPS GPU execution.
-  float fluidNoise(vec3 p) {
-    float n1 = sin(p.x * 2.1 + uTime * 1.15) * cos(p.y * 2.3 - uTime * 0.9) * sin(p.z * 2.0 + uTime * 0.75);
-    float n2 = sin((p.x + p.y) * 3.4 - uTime * 1.65) * cos((p.y - p.z) * 3.2 + uTime * 1.35) * 0.5;
-    float spiral = sin(atan(p.y, p.x) * 4.0 + p.z * 5.0 - uTime * 3.2) * 0.45 * uThinkMix;
-    return n1 + n2 + spiral;
+  float organicWave(vec3 p) {
+    float n1 = sin(p.x * 2.4 + uTime * 1.3) * cos(p.y * 2.2 - uTime * 1.0) * sin(p.z * 2.1 + uTime * 0.85);
+    float n2 = sin((p.x + p.y) * 3.6 - uTime * 1.8) * 0.45;
+    float spin = sin(atan(p.y, p.x) * 3.0 + p.z * 4.5 - uTime * 2.8) * 0.4 * uThinkMix;
+    return n1 + n2 + spin;
   }
 
   void main() {
     vec3 dir = normalize(position);
-    float baseWave = fluidNoise(dir * uFreq);
-    float microRipple = sin(dir.y * 9.0 + uTime * 4.8) * cos(dir.x * 8.0 - uTime * 3.9) * uTreble * 0.14;
-    float radialBreath = sin(uTime * 1.4) * 0.025 + uBass * 0.16;
-
-    float disp = baseWave * uAmp + microRipple + radialBreath;
+    float disp = organicWave(dir * uFreq) * uAmp + sin(dir.y * 7.0 + uTime * 4.0) * uTreble * 0.08 + uBass * 0.1;
     vDisplacement = disp;
-
     vec3 displaced = position + dir * disp;
     vec4 mvPos = modelViewMatrix * vec4(displaced, 1.0);
     vViewDir = normalize(-mvPos.xyz);
-    vNormalDir = normalize(normalMatrix * normalize(dir + dir * disp * 0.35));
+    vNormalDir = normalize(normalMatrix * normalize(dir + dir * disp * 0.3));
     gl_Position = projectionMatrix * mvPos;
   }
 `;
 
-const FRAGMENT_SHADER = /* glsl */ `
+const CHEST_ORB_FRAGMENT = /* glsl */ `
   uniform vec3 uColorCore;
   uniform vec3 uColorMid;
   uniform vec3 uColorRim;
   uniform float uAudio;
-  uniform float uAlpha;
 
   varying vec3 vNormalDir;
   varying vec3 vViewDir;
@@ -53,151 +46,94 @@ const FRAGMENT_SHADER = /* glsl */ `
 
   void main() {
     float ndotv = clamp(dot(normalize(vNormalDir), normalize(vViewDir)), 0.0, 1.0);
-    float fresnel = pow(1.0 - ndotv, 2.35);
-    float ridge = smoothstep(-0.18, 0.26, vDisplacement);
-
-    vec3 bodyColor = mix(uColorCore, uColorMid, ridge * 0.85);
-    vec3 finalColor = mix(bodyColor, uColorRim, clamp(fresnel * (0.95 + uAudio * 0.45), 0.0, 1.0));
-    finalColor += uColorRim * fresnel * (0.28 + uAudio * 0.45);
-
-    float alpha = clamp(uAlpha * (0.76 + fresnel * 0.24), 0.0, 1.0);
-    gl_FragColor = vec4(finalColor, alpha);
-  }
-`;
-
-const PARTICLE_VERTEX = /* glsl */ `
-  attribute float aPhase;
-  attribute float aRadius;
-  uniform float uTime;
-  uniform float uSpeed;
-  uniform float uAudio;
-  uniform float uConverge;
-  uniform float uPointScale;
-
-  varying float vAlpha;
-
-  void main() {
-    float angle = aPhase + uTime * uSpeed * (1.25 / max(0.8, aRadius));
-    vec3 pos = position;
-    float s = sin(angle);
-    float c = cos(angle);
-    vec3 orbited = vec3(
-      pos.x * c - pos.z * s,
-      pos.y + sin(uTime * 1.3 + aPhase * 3.0) * (0.08 + uAudio * 0.14),
-      pos.x * s + pos.z * c
-    );
-    float radialFactor = mix(1.0 + uAudio * 0.28, 0.78 - uAudio * 0.12, uConverge);
-    vec4 mvPos = modelViewMatrix * vec4(orbited * radialFactor, 1.0);
-    gl_PointSize = clamp((uPointScale + uAudio * 7.0) / max(1.0, -mvPos.z), 1.5, 11.0);
-    vAlpha = 0.32 + 0.48 * sin(uTime * 1.8 + aPhase * 4.0) * 0.5 + uAudio * 0.35;
-    gl_Position = projectionMatrix * mvPos;
-  }
-`;
-
-const PARTICLE_FRAGMENT = /* glsl */ `
-  uniform vec3 uParticleColor;
-  varying float vAlpha;
-
-  void main() {
-    float dist = length(gl_PointCoord - vec2(0.5));
-    float mask = smoothstep(0.5, 0.04, dist);
-    if (mask <= 0.01) discard;
-    gl_FragColor = vec4(uParticleColor, mask * clamp(vAlpha, 0.0, 0.95));
+    float fresnel = pow(1.0 - ndotv, 2.1);
+    float blend = smoothstep(-0.14, 0.2, vDisplacement);
+    vec3 base = mix(uColorCore, uColorMid, blend * 0.85);
+    vec3 col = mix(base, uColorRim, clamp(fresnel * (0.85 + uAudio * 0.5), 0.0, 1.0));
+    col += uColorRim * fresnel * (0.2 + uAudio * 0.35);
+    gl_FragColor = vec4(col, 0.96);
   }
 `;
 
 const STATE_PALETTES = {
   idle: {
-    core: new THREE.Color("#082f49"),
-    mid: new THREE.Color("#0d9488"),
-    rim: new THREE.Color("#5eead4"),
-    particle: new THREE.Color("#2dd4bf"),
-    amp: 0.065,
-    freq: 1.45,
-    speed: 0.22,
-    converge: 0.0,
+    core: new THREE.Color("#1f4d36"),
+    mid: new THREE.Color("#5c8767"),
+    rim: new THREE.Color("#a8ccb0"),
+    amp: 0.045,
+    freq: 1.5,
     thinkMix: 0.0,
-    ringOpacity: 0.24,
+    haloOpacity: 0.22,
   },
   listening: {
-    core: new THREE.Color("#0c4a6e"),
-    mid: new THREE.Color("#0284c7"),
+    core: new THREE.Color("#14532d"),
+    mid: new THREE.Color("#0d9488"),
     rim: new THREE.Color("#7dd3fc"),
-    particle: new THREE.Color("#38bdf8"),
-    amp: 0.13,
-    freq: 2.15,
-    speed: 0.55,
-    converge: 0.75,
+    amp: 0.095,
+    freq: 2.1,
     thinkMix: 0.15,
-    ringOpacity: 0.55,
+    haloOpacity: 0.45,
   },
   thinking: {
-    core: new THREE.Color("#1e1b4b"),
+    core: new THREE.Color("#365314"),
     mid: new THREE.Color("#6366f1"),
-    rim: new THREE.Color("#2dd4bf"),
-    particle: new THREE.Color("#a5b4fc"),
-    amp: 0.11,
-    freq: 2.6,
-    speed: 0.92,
-    converge: 0.45,
+    rim: new THREE.Color("#a5b4fc"),
+    amp: 0.085,
+    freq: 2.5,
     thinkMix: 1.0,
-    ringOpacity: 0.65,
+    haloOpacity: 0.42,
   },
   speaking: {
-    core: new THREE.Color("#064e3b"),
+    core: new THREE.Color("#065f46"),
     mid: new THREE.Color("#10b981"),
-    rim: new THREE.Color("#99f6e4"),
-    particle: new THREE.Color("#34d399"),
-    amp: 0.16,
-    freq: 2.35,
-    speed: 0.48,
-    converge: -0.25,
+    rim: new THREE.Color("#bbf7d0"),
+    amp: 0.115,
+    freq: 2.3,
     thinkMix: 0.2,
-    ringOpacity: 0.62,
+    haloOpacity: 0.52,
   },
   muted: {
-    core: new THREE.Color("#0f172a"),
-    mid: new THREE.Color("#334155"),
-    rim: new THREE.Color("#64748b"),
-    particle: new THREE.Color("#475569"),
-    amp: 0.025,
+    core: new THREE.Color("#475569"),
+    mid: new THREE.Color("#64748b"),
+    rim: new THREE.Color("#cbd5e1"),
+    amp: 0.015,
     freq: 1.0,
-    speed: 0.08,
-    converge: 0.0,
     thinkMix: 0.0,
-    ringOpacity: 0.12,
+    haloOpacity: 0.12,
   },
   escalation: {
-    core: new THREE.Color("#4c0519"),
+    core: new THREE.Color("#9f1239"),
     mid: new THREE.Color("#e11d48"),
-    rim: new THREE.Color("#fbbf24"),
-    particle: new THREE.Color("#fda4af"),
-    amp: 0.11,
-    freq: 1.85,
-    speed: 0.35,
-    converge: 0.2,
+    rim: new THREE.Color("#fde68a"),
+    amp: 0.085,
+    freq: 1.8,
     thinkMix: 0.0,
-    ringOpacity: 0.52,
+    haloOpacity: 0.45,
   },
 };
 
-function OrbWorld({ stateKey }) {
-  const orbShaderRef = useRef(null);
-  const particleShaderRef = useRef(null);
-  const innerRingRef = useRef(null);
-  const outerRingRef = useRef(null);
+function CompanionRobot({ stateKey }) {
+  const rootGroupRef = useRef(null);
+  const headGroupRef = useRef(null);
+  const leftEyeRef = useRef(null);
+  const rightEyeRef = useRef(null);
+  const leftArmRef = useRef(null);
+  const rightArmRef = useRef(null);
+  const chestOrbMatRef = useRef(null);
+  const haloRingRef = useRef(null);
+
   const smoothedAudioRef = useRef({ level: 0, bass: 0, treble: 0 });
+  const blinkTimerRef = useRef(2.4);
 
   const orbUniforms = useMemo(
     () => ({
       uTime: { value: 0 },
-      uAmp: { value: 0.065 },
-      uFreq: { value: 1.45 },
+      uAmp: { value: 0.045 },
+      uFreq: { value: 1.5 },
       uBass: { value: 0 },
       uTreble: { value: 0 },
       uAudio: { value: 0 },
       uThinkMix: { value: 0 },
-      uAlpha: { value: 0.96 },
       uColorCore: { value: STATE_PALETTES.idle.core.clone() },
       uColorMid: { value: STATE_PALETTES.idle.mid.clone() },
       uColorRim: { value: STATE_PALETTES.idle.rim.clone() },
@@ -205,169 +141,190 @@ function OrbWorld({ stateKey }) {
     []
   );
 
-  const particleUniforms = useMemo(
+  // Warm ceramic + sage healthcare robot materials (pre-allocated once).
+  const materials = useMemo(
     () => ({
-      uTime: { value: 0 },
-      uSpeed: { value: 0.22 },
-      uAudio: { value: 0 },
-      uConverge: { value: 0 },
-      uPointScale: { value: 26.0 },
-      uParticleColor: { value: STATE_PALETTES.idle.particle.clone() },
+      shell: new THREE.MeshStandardMaterial({ color: "#faf7ec", roughness: 0.34, metalness: 0.08 }),
+      sageAccent: new THREE.MeshStandardMaterial({ color: "#73957a", roughness: 0.38, metalness: 0.12 }),
+      visor: new THREE.MeshStandardMaterial({ color: "#1e2923", roughness: 0.2, metalness: 0.25 }),
+      eyeGlow: new THREE.MeshBasicMaterial({ color: "#d1fae5" }),
+      bezel: new THREE.MeshStandardMaterial({ color: "#1f4d36", roughness: 0.3, metalness: 0.35 }),
     }),
     []
   );
 
-  const { particlePositions, particlePhases, particleRadii } = useMemo(() => {
-    const count = 680;
-    const positions = new Float32Array(count * 3);
-    const phases = new Float32Array(count);
-    const radii = new Float32Array(count);
-    const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-
-    for (let i = 0; i < count; i += 1) {
-      const yNorm = 1 - (i / (count - 1)) * 2;
-      const rSlice = Math.sqrt(Math.max(0, 1 - yNorm * yNorm));
-      const theta = goldenAngle * i;
-      const shell = 1.68 + ((i * 37) % 100) / 72.0;
-
-      positions[i * 3] = Math.cos(theta) * rSlice * shell;
-      positions[i * 3 + 1] = yNorm * shell * 0.92;
-      positions[i * 3 + 2] = Math.sin(theta) * rSlice * shell;
-      phases[i] = (i * 0.6180339887) % (Math.PI * 2);
-      radii[i] = shell;
-    }
-    return { particlePositions: positions, particlePhases: phases, particleRadii: radii };
-  }, []);
-
   useFrame((rootState, delta) => {
-    const target = STATE_PALETTES[stateKey] || STATE_PALETTES.idle;
-    const rawMetrics = getAudioMetrics();
     const dt = Math.min(delta, 0.05);
-    const lerpRate = 1.0 - Math.exp(-dt * 4.5);
+    const t = rootState.clock.elapsedTime;
+    const target = STATE_PALETTES[stateKey] || STATE_PALETTES.idle;
+    const raw = getAudioMetrics();
+
+    const lerpRate = 1.0 - Math.exp(-dt * 5.0);
     const audioLerp = 1.0 - Math.exp(-dt * 12.0);
-
-    // Decay ambient baseline smoothly or boost from live Web Audio metrics.
-    const desiredLevel = rawMetrics.active ? rawMetrics.level : 0;
-    const desiredBass = rawMetrics.active ? rawMetrics.bass : 0;
-    const desiredTreble = rawMetrics.active ? rawMetrics.treble : 0;
-
-    smoothedAudioRef.current.level = THREE.MathUtils.lerp(smoothedAudioRef.current.level, desiredLevel, audioLerp);
-    smoothedAudioRef.current.bass = THREE.MathUtils.lerp(smoothedAudioRef.current.bass, desiredBass, audioLerp);
-    smoothedAudioRef.current.treble = THREE.MathUtils.lerp(smoothedAudioRef.current.treble, desiredTreble, audioLerp);
+    smoothedAudioRef.current.level = THREE.MathUtils.lerp(smoothedAudioRef.current.level, raw.active ? raw.level : 0, audioLerp);
+    smoothedAudioRef.current.bass = THREE.MathUtils.lerp(smoothedAudioRef.current.bass, raw.active ? raw.bass : 0, audioLerp);
+    smoothedAudioRef.current.treble = THREE.MathUtils.lerp(smoothedAudioRef.current.treble, raw.active ? raw.treble : 0, audioLerp);
 
     const aLevel = smoothedAudioRef.current.level;
     const aBass = smoothedAudioRef.current.bass;
     const aTreble = smoothedAudioRef.current.treble;
-    const t = rootState.clock.elapsedTime;
 
-    if (orbShaderRef.current) {
-      const u = orbShaderRef.current.uniforms;
+    // 1. Subtle natural breathing & calm gentle float
+    if (rootGroupRef.current) {
+      rootGroupRef.current.position.y = Math.sin(t * 1.7) * 0.045 - 0.06;
+      const targetRotY =
+        stateKey === "thinking"
+          ? Math.sin(t * 1.1) * 0.22
+          : stateKey === "listening"
+            ? Math.sin(t * 0.9) * 0.08
+            : Math.sin(t * 0.5) * 0.06;
+      rootGroupRef.current.rotation.y = THREE.MathUtils.lerp(rootGroupRef.current.rotation.y, targetRotY, lerpRate);
+    }
+
+    // 2. Friendly head articulation (listening tilt, thinking glance, speaking nod)
+    if (headGroupRef.current) {
+      const targetTiltZ = stateKey === "thinking" ? 0.14 : stateKey === "listening" ? -0.09 : 0.0;
+      const targetNodX = stateKey === "speaking" ? Math.sin(t * 6.0) * (0.04 + aLevel * 0.08) : stateKey === "listening" ? -0.05 : 0.0;
+      headGroupRef.current.rotation.z = THREE.MathUtils.lerp(headGroupRef.current.rotation.z, targetTiltZ, lerpRate);
+      headGroupRef.current.rotation.x = THREE.MathUtils.lerp(headGroupRef.current.rotation.x, targetNodX, lerpRate);
+    }
+
+    // 3. Natural blinking rhythm + expressive eyes
+    blinkTimerRef.current -= dt;
+    if (blinkTimerRef.current <= -0.15) {
+      blinkTimerRef.current = 3.2 + (Math.sin(t * 7.3) + 1.0) * 0.8;
+    }
+    const isBlinking = blinkTimerRef.current < 0;
+    const targetEyeScaleY = isBlinking ? 0.12 : stateKey === "speaking" ? 1.15 : stateKey === "muted" ? 0.45 : 1.0;
+    if (leftEyeRef.current && rightEyeRef.current) {
+      leftEyeRef.current.scale.y = THREE.MathUtils.lerp(leftEyeRef.current.scale.y, targetEyeScaleY, 0.35);
+      rightEyeRef.current.scale.y = THREE.MathUtils.lerp(rightEyeRef.current.scale.y, targetEyeScaleY, 0.35);
+    }
+
+    // 4. Expressive welcoming hand / arm motion cradling the chest orb
+    if (leftArmRef.current && rightArmRef.current) {
+      const wave =
+        stateKey === "speaking"
+          ? 0.25 + aLevel * 0.35
+          : stateKey === "listening"
+            ? 0.16
+            : stateKey === "thinking"
+              ? 0.32
+              : 0.04;
+      leftArmRef.current.rotation.z = THREE.MathUtils.lerp(leftArmRef.current.rotation.z, 0.22 + wave + Math.sin(t * 2.1) * 0.05, lerpRate);
+      rightArmRef.current.rotation.z = THREE.MathUtils.lerp(rightArmRef.current.rotation.z, -(0.22 + wave + Math.cos(t * 2.1) * 0.05), lerpRate);
+    }
+
+    // 5. Integrated audio-reactive chest 3D orb shader uniforms
+    if (chestOrbMatRef.current) {
+      const u = chestOrbMatRef.current.uniforms;
       u.uTime.value = t;
+      u.uAudio.value = aLevel;
       u.uBass.value = aBass;
       u.uTreble.value = aTreble;
-      u.uAudio.value = aLevel;
-      u.uAmp.value = THREE.MathUtils.lerp(u.uAmp.value, target.amp + aLevel * 0.17, lerpRate);
-      u.uFreq.value = THREE.MathUtils.lerp(u.uFreq.value, target.freq + aTreble * 0.85, lerpRate);
+      u.uAmp.value = THREE.MathUtils.lerp(u.uAmp.value, target.amp + aLevel * 0.12, lerpRate);
+      u.uFreq.value = THREE.MathUtils.lerp(u.uFreq.value, target.freq + aTreble * 0.7, lerpRate);
       u.uThinkMix.value = THREE.MathUtils.lerp(u.uThinkMix.value, target.thinkMix, lerpRate);
       u.uColorCore.value.lerp(target.core, lerpRate);
       u.uColorMid.value.lerp(target.mid, lerpRate);
       u.uColorRim.value.lerp(target.rim, lerpRate);
     }
 
-    if (particleShaderRef.current) {
-      const pu = particleShaderRef.current.uniforms;
-      pu.uTime.value = t;
-      pu.uAudio.value = aLevel;
-      pu.uSpeed.value = THREE.MathUtils.lerp(pu.uSpeed.value, target.speed + aLevel * 0.55, lerpRate);
-      pu.uConverge.value = THREE.MathUtils.lerp(pu.uConverge.value, target.converge, lerpRate);
-      pu.uParticleColor.value.lerp(target.particle, lerpRate);
-    }
-
-    if (innerRingRef.current) {
-      innerRingRef.current.rotation.z = t * (stateKey === "thinking" ? 0.95 : 0.25);
-      innerRingRef.current.rotation.x = Math.PI * 0.36 + Math.sin(t * 0.6) * 0.14;
-      const ringScale = 1.0 + aBass * 0.22 + (stateKey === "speaking" ? Math.sin(t * 5.0) * 0.04 : 0);
-      innerRingRef.current.scale.setScalar(ringScale);
-      innerRingRef.current.material.opacity = THREE.MathUtils.lerp(
-        innerRingRef.current.material.opacity,
-        Math.min(0.9, target.ringOpacity + aLevel * 0.45),
+    if (haloRingRef.current) {
+      haloRingRef.current.rotation.z = t * (stateKey === "thinking" ? 1.15 : 0.35);
+      haloRingRef.current.scale.setScalar(1.0 + aBass * 0.18);
+      haloRingRef.current.material.opacity = THREE.MathUtils.lerp(
+        haloRingRef.current.material.opacity,
+        Math.min(0.85, target.haloOpacity + aLevel * 0.35),
         lerpRate
       );
-      innerRingRef.current.material.color.lerp(target.rim, lerpRate);
-    }
-
-    if (outerRingRef.current) {
-      outerRingRef.current.rotation.y = -t * (stateKey === "thinking" ? 0.72 : 0.18);
-      outerRingRef.current.rotation.x = -Math.PI * 0.28 + Math.cos(t * 0.45) * 0.12;
-      const outerScale = 1.0 + aTreble * 0.26;
-      outerRingRef.current.scale.setScalar(outerScale);
-      outerRingRef.current.material.opacity = THREE.MathUtils.lerp(
-        outerRingRef.current.material.opacity,
-        Math.min(0.75, target.ringOpacity * 0.65 + aTreble * 0.4),
-        lerpRate
-      );
-      outerRingRef.current.material.color.lerp(target.particle, lerpRate);
+      haloRingRef.current.material.color.lerp(target.rim, lerpRate);
     }
   });
 
   return (
-    <group>
-      {/* Fluid Plasma Sphere */}
-      <mesh>
-        <icosahedronGeometry args={[1.16, 40]} />
-        <shaderMaterial
-          ref={orbShaderRef}
-          uniforms={orbUniforms}
-          vertexShader={VERTEX_SHADER}
-          fragmentShader={FRAGMENT_SHADER}
-          transparent
-        />
+    <group ref={rootGroupRef}>
+      {/* Friendly Rounded Head */}
+      <group ref={headGroupRef} position={[0, 0.72, 0]}>
+        <mesh material={materials.shell} scale={[1.15, 0.92, 0.96]}>
+          <sphereGeometry args={[0.56, 32, 24]} />
+        </mesh>
+        {/* Sage Ear Cushions */}
+        <mesh position={[-0.63, 0, 0]} rotation={[0, 0, Math.PI / 2]} material={materials.sageAccent}>
+          <cylinderGeometry args={[0.14, 0.14, 0.12, 20]} />
+        </mesh>
+        <mesh position={[0.63, 0, 0]} rotation={[0, 0, Math.PI / 2]} material={materials.sageAccent}>
+          <cylinderGeometry args={[0.14, 0.14, 0.12, 20]} />
+        </mesh>
+        {/* Calm Leaf / Antenna Accent */}
+        <mesh position={[0, 0.57, 0]} material={materials.sageAccent}>
+          <cylinderGeometry args={[0.025, 0.025, 0.16, 12]} />
+        </mesh>
+        <mesh position={[0, 0.67, 0]} material={materials.bezel}>
+          <sphereGeometry args={[0.065, 16, 16]} />
+        </mesh>
+        {/* Dark Rounded Visor Faceplate */}
+        <mesh position={[0, 0.01, 0.34]} scale={[1.12, 0.72, 0.56]} material={materials.visor}>
+          <sphereGeometry args={[0.42, 28, 20]} />
+        </mesh>
+        {/* Expressive Blinking Eyes */}
+        <mesh ref={leftEyeRef} position={[-0.16, 0.03, 0.57]} material={materials.eyeGlow}>
+          <capsuleGeometry args={[0.045, 0.045, 8, 12]} />
+        </mesh>
+        <mesh ref={rightEyeRef} position={[0.16, 0.03, 0.57]} material={materials.eyeGlow}>
+          <capsuleGeometry args={[0.045, 0.045, 8, 12]} />
+        </mesh>
+      </group>
+
+      {/* Neck / Collar */}
+      <mesh position={[0, 0.17, 0]} material={materials.sageAccent}>
+        <cylinderGeometry args={[0.18, 0.22, 0.16, 20]} />
       </mesh>
 
-      {/* Tilted Fluid Wave Ring 1 */}
-      <mesh ref={innerRingRef}>
-        <torusGeometry args={[1.64, 0.012, 16, 96]} />
-        <meshBasicMaterial transparent opacity={0.25} color="#5eead4" depthWrite={false} />
-      </mesh>
+      {/* Rounded Torso with Integrated Chest Audio-Reactive 3D Orb */}
+      <group position={[0, -0.36, 0]}>
+        <mesh material={materials.shell} scale={[1.05, 1.05, 0.88]}>
+          <sphereGeometry args={[0.62, 32, 24]} />
+        </mesh>
+        {/* Recessed Sage Bezel Frame */}
+        <mesh position={[0, 0.04, 0.48]} material={materials.bezel}>
+          <torusGeometry args={[0.31, 0.032, 16, 48]} />
+        </mesh>
+        {/* Audio-Reactive 3D Fluid Orb Cradled in Chest */}
+        <mesh position={[0, 0.04, 0.45]}>
+          <icosahedronGeometry args={[0.27, 28]} />
+          <shaderMaterial
+            ref={chestOrbMatRef}
+            uniforms={orbUniforms}
+            vertexShader={CHEST_ORB_VERTEX}
+            fragmentShader={CHEST_ORB_FRAGMENT}
+            transparent
+          />
+        </mesh>
+        {/* Subtle Pulse Halo Around Chest Orb */}
+        <mesh ref={haloRingRef} position={[0, 0.04, 0.47]}>
+          <torusGeometry args={[0.37, 0.012, 12, 64]} />
+          <meshBasicMaterial transparent opacity={0.22} color="#5c8767" depthWrite={false} />
+        </mesh>
+      </group>
 
-      {/* Tilted Fluid Wave Ring 2 */}
-      <mesh ref={outerRingRef}>
-        <torusGeometry args={[1.92, 0.008, 12, 96]} />
-        <meshBasicMaterial transparent opacity={0.18} color="#38bdf8" depthWrite={false} />
-      </mesh>
-
-      {/* Dynamic Glowing Ambient Particle Field */}
-      <points>
-        <bufferGeometry>
-          <bufferAttribute
-            attach="attributes-position"
-            count={particlePositions.length / 3}
-            array={particlePositions}
-            itemSize={3}
-          />
-          <bufferAttribute
-            attach="attributes-aPhase"
-            count={particlePhases.length}
-            array={particlePhases}
-            itemSize={1}
-          />
-          <bufferAttribute
-            attach="attributes-aRadius"
-            count={particleRadii.length}
-            array={particleRadii}
-            itemSize={1}
-          />
-        </bufferGeometry>
-        <shaderMaterial
-          ref={particleShaderRef}
-          uniforms={particleUniforms}
-          vertexShader={PARTICLE_VERTEX}
-          fragmentShader={PARTICLE_FRAGMENT}
-          transparent
-          depthWrite={false}
-          blending={THREE.AdditiveBlending}
-        />
-      </points>
+      {/* Friendly Articulated Arms */}
+      <group ref={leftArmRef} position={[-0.7, -0.25, 0.05]}>
+        <mesh position={[0, -0.22, 0]} material={materials.shell}>
+          <capsuleGeometry args={[0.11, 0.28, 10, 16]} />
+        </mesh>
+        <mesh position={[0, -0.43, 0.05]} material={materials.sageAccent}>
+          <sphereGeometry args={[0.12, 16, 16]} />
+        </mesh>
+      </group>
+      <group ref={rightArmRef} position={[0.7, -0.25, 0.05]}>
+        <mesh position={[0, -0.22, 0]} material={materials.shell}>
+          <capsuleGeometry args={[0.11, 0.28, 10, 16]} />
+        </mesh>
+        <mesh position={[0, -0.43, 0.05]} material={materials.sageAccent}>
+          <sphereGeometry args={[0.12, 16, 16]} />
+        </mesh>
+      </group>
     </group>
   );
 }
@@ -383,7 +340,7 @@ class WebGLErrorBoundary extends Component {
   }
 
   componentDidCatch() {
-    // Graceful visual fallback handled below when WebGL context is unavailable.
+    // Fallback rendered cleanly when WebGL context cannot be created.
   }
 
   render() {
@@ -415,14 +372,17 @@ export default function VoiceOrbScene({ stateKey = "idle", fallback = null }) {
 
   return (
     <WebGLErrorBoundary fallback={fallback}>
-      <div className="h-full w-full" data-testid="three-voice-orb-canvas">
+      <div className="h-full w-full" data-testid="three-voice-avatar-canvas">
         <Canvas
           dpr={[1, 1.75]}
-          camera={{ position: [0, 0, 4.7], fov: 42 }}
+          camera={{ position: [0, 0.05, 3.8], fov: 36 }}
           gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
           fallback={fallback}
         >
-          <OrbWorld stateKey={stateKey} />
+          <ambientLight intensity={1.1} color="#fffef7" />
+          <directionalLight position={[2.5, 4, 3.5]} intensity={1.35} color="#ffffff" />
+          <directionalLight position={[-3, -1, 2]} intensity={0.45} color="#a8ccb0" />
+          <CompanionRobot stateKey={stateKey} />
         </Canvas>
       </div>
     </WebGLErrorBoundary>
