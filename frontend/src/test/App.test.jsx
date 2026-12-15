@@ -414,4 +414,97 @@ describe("AURA Frontend MVP", () => {
     // Verify no patient-facing checkboxes exist across voice/desktop/screening flows
     expect(document.querySelectorAll('input[type="checkbox"]').length).toBe(0);
   });
+
+  it("renders enhanced AI multi-intent, emotional/stressor pills, personalized activity, and ambiguous permission clarification", async () => {
+    const mockJson = (data, status = 200) =>
+      Promise.resolve({
+        ok: status >= 200 && status < 300,
+        status,
+        headers: { get: () => "application/json" },
+        json: () => Promise.resolve(data),
+      });
+
+    global.fetch = vi.fn((url, opts = {}) => {
+      if (url.includes("/api/system/modules")) {
+        return mockJson({
+          service: "aura_unified",
+          modules: {
+            desktop_agent: { available: true, mounted_prefix: "/api/desktop" },
+            ai_engine: { available: true, mounted_prefix: "/api/ai" },
+            healthcare: { available: true, mounted_prefix: "/" },
+          },
+        });
+      }
+      if (url.includes("/api/ai/health")) {
+        return mockJson({ status: "ok", gemini_configured: false, fallback_mode: true, model: "gemini-4-hydrogen" });
+      }
+      if (url.includes("/api/desktop/session")) {
+        return mockJson({ break_recommended: false, conversation_paused: false, state: "active" });
+      }
+      if (url.includes("/api/ai/respond")) {
+        const body = JSON.parse(opts.body);
+        if (body.user_text.toLowerCase().includes("maybe")) {
+          return mockJson({
+            session_id: body.session_id,
+            reply_text: "Just to be completely certain: should I go ahead or cancel?",
+            voice_text: "Just to be completely certain: should I go ahead or cancel?",
+            language: "en",
+            intent: "permission_clarification_needed",
+            detected_intents: ["desktop_request", "clarification_needed"],
+            clarification_needed: true,
+            risk_level: "low",
+            disc_style: "S",
+            bace_barriers: ["cost_financial"],
+            emotional_concerns: ["anxiety_worry"],
+            practical_stressors: ["academic_exams"],
+            desktop_task: { task_id: "t_c1", state: "proposed", requires_approval: true, human_summary: "Minimize distracting apps" },
+          });
+        }
+        return mockJson({
+          session_id: body.session_id,
+          reply_text: "I hear your exam worry. Found NIMHANS Bengaluru and can calm your workspace.",
+          voice_text: "I hear your exam worry. Found NIMHANS Bengaluru.",
+          language: "en",
+          intent: "multi_intent",
+          detected_intents: ["emotional_support", "academic_assistance", "desktop_request", "healthcare_request"],
+          clarification_needed: false,
+          risk_level: "low",
+          disc_style: "S",
+          bace_barriers: ["cost_financial"],
+          emotional_concerns: ["anxiety_worry"],
+          practical_stressors: ["academic_exams"],
+          personalized_activity: "Try two rounds of 4-4-6 breathing before reviewing one 15-minute chunk.",
+          desktop_task: { task_id: "t_c1", state: "proposed", requires_approval: true, human_summary: "Minimize distracting apps" },
+          healthcare_data: {
+            providers: [
+              { provider_id: "prov_govt_nimhans", name: "NIMHANS Outpatient Clinic", fee_inr: 20, next_available_days: 10 },
+            ],
+          },
+          fallback_reason: "no_api_key",
+          latency_ms: 4.1,
+        });
+      }
+      return mockJson({});
+    });
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("3/3 Online")).toBeInTheDocument());
+
+    const input = screen.getByPlaceholderText(/Share what feels heavy/i);
+    fireEvent.change(input, {
+      target: { value: "I feel anxious about my exams, calm workspace and find an affordable hospital in Bengaluru" },
+    });
+    fireEvent.submit(input.closest("form"));
+
+    await waitFor(() => expect(screen.getByText(/NIMHANS Outpatient Clinic/i)).toBeInTheDocument());
+    expect(screen.getByText("anxiety worry")).toBeInTheDocument();
+    expect(screen.getByText("academic exams")).toBeInTheDocument();
+    expect(screen.getByText(/Personalized Step:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Desktop Consent Request/i)).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "maybe not sure" } });
+    fireEvent.submit(input.closest("form"));
+    await waitFor(() => expect(screen.getByText("Clarification Needed Before Action")).toBeInTheDocument());
+    expect(document.querySelectorAll('input[type="checkbox"]').length).toBe(0);
+  });
 });

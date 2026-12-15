@@ -71,6 +71,13 @@ export default function SanctuaryChat({
   const [aiInsights, setAiInsights] = useState({
     discStyle: "S",
     baceBarriers: [],
+    detectedIntents: [],
+    emotionalConcerns: [],
+    practicalStressors: [],
+    personalizedActivity: null,
+    clarificationNeeded: false,
+    fallbackReason: null,
+    latencyMs: null,
     screening: null,
     desktopTask: null,
     geminiUsed: false,
@@ -175,6 +182,8 @@ export default function SanctuaryChat({
               ...prev,
               discStyle: snap.disc_style || prev.discStyle,
               baceBarriers: snap.bace_barriers || [],
+              emotionalConcerns: snap.emotional_concerns || [],
+              practicalStressors: snap.practical_stressors || [],
               screening: snap.screening || null,
             }));
           }
@@ -297,6 +306,13 @@ export default function SanctuaryChat({
       setAiInsights({
         discStyle: aiRes.disc_style || "S",
         baceBarriers: aiRes.bace_barriers || [],
+        detectedIntents: aiRes.detected_intents || [],
+        emotionalConcerns: aiRes.emotional_concerns || [],
+        practicalStressors: aiRes.practical_stressors || [],
+        personalizedActivity: aiRes.personalized_activity || null,
+        clarificationNeeded: Boolean(aiRes.clarification_needed),
+        fallbackReason: aiRes.fallback_reason || null,
+        latencyMs: aiRes.latency_ms ?? null,
         screening: aiRes.screening || null,
         desktopTask: aiRes.desktop_task || null,
         geminiUsed: Boolean(aiRes.gemini_used),
@@ -307,6 +323,9 @@ export default function SanctuaryChat({
       }
       if (aiRes.healthcare_data?.safebridge_plan_id) {
         onPlanSelected?.(aiRes.healthcare_data.safebridge_plan_id);
+      }
+      if (aiRes.healthcare_data?.next_activity) {
+        setNextContext(aiRes.healthcare_data);
       }
 
       const downloadUrl =
@@ -321,8 +340,14 @@ export default function SanctuaryChat({
         source: "ai_engine",
         meta: {
           intent: aiRes.intent,
+          detectedIntents: aiRes.detected_intents || [],
           risk_level: aiRes.risk_level,
           disc_style: aiRes.disc_style,
+          clarificationNeeded: Boolean(aiRes.clarification_needed),
+          personalizedActivity: aiRes.personalized_activity || null,
+          providers: Array.isArray(aiRes.healthcare_data?.providers)
+            ? aiRes.healthcare_data.providers.slice(0, 3)
+            : null,
           downloadUrl,
           pdfFilename: aiRes.healthcare_data?.pdf_filename || null,
         },
@@ -677,8 +702,28 @@ export default function SanctuaryChat({
           <p className="mt-1.5 text-[11px] text-slate-300">
             Pace: <strong className="text-teal-200">{DISC_LABELS[aiInsights.discStyle] || aiInsights.discStyle}</strong>
           </p>
-          {aiInsights.baceBarriers?.length > 0 ? (
+          {aiInsights.emotionalConcerns?.length > 0 || aiInsights.practicalStressors?.length > 0 ? (
             <div className="mt-2 flex flex-wrap gap-1">
+              {aiInsights.emotionalConcerns.map((c) => (
+                <span
+                  key={`em_${c}`}
+                  className="rounded-full border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 text-[10px] text-teal-200"
+                >
+                  {c.replace(/_/g, " ")}
+                </span>
+              ))}
+              {aiInsights.practicalStressors.map((s) => (
+                <span
+                  key={`st_${s}`}
+                  className="rounded-full border border-indigo-400/30 bg-indigo-500/10 px-2 py-0.5 text-[10px] text-indigo-200"
+                >
+                  {s.replace(/_/g, " ")}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {aiInsights.baceBarriers?.length > 0 ? (
+            <div className="mt-1.5 flex flex-wrap gap-1">
               {aiInsights.baceBarriers.map((b) => (
                 <span
                   key={b}
@@ -693,6 +738,11 @@ export default function SanctuaryChat({
               No diagnostic labels — AURA gently removes cost, stigma, or time barriers.
             </p>
           )}
+          {aiInsights.personalizedActivity ? (
+            <div className="mt-2.5 rounded-lg border border-emerald-500/25 bg-emerald-950/25 p-2 text-[11px] text-emerald-100">
+              <strong className="text-emerald-200">Personalized Step:</strong> {aiInsights.personalizedActivity}
+            </div>
+          ) : null}
           {services?.ai?.available ? (
             <div className="mt-3 flex flex-wrap gap-2">
               <button
@@ -919,6 +969,25 @@ export default function SanctuaryChat({
                   }`}
                 >
                   <p className="whitespace-pre-wrap">{msg.text}</p>
+                  {msg.meta?.clarificationNeeded ? (
+                    <div className="mt-1.5 inline-block rounded-md border border-amber-400/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+                      Clarification Needed Before Action
+                    </div>
+                  ) : null}
+                  {msg.meta?.providers?.length > 0 ? (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {msg.meta.providers.map((prov) => (
+                        <button
+                          key={prov.provider_id}
+                          type="button"
+                          onClick={() => onNavigateTab("care")}
+                          className="rounded-lg border border-teal-400/35 bg-teal-500/10 px-2.5 py-1 text-left text-[11px] text-teal-100 hover:bg-teal-500/20"
+                        >
+                          {prov.name} • ₹{prov.fee_inr} ({prov.next_available_days}d wait)
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
                   {msg.meta?.downloadUrl ? (
                     <a
                       href={msg.meta.downloadUrl}
@@ -931,7 +1000,7 @@ export default function SanctuaryChat({
                     </a>
                   ) : null}
                   {!isUser && !isSystem ? (
-                    <div className="mt-1.5 flex items-center gap-2 text-[10px] text-slate-400">
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] text-slate-400">
                       <button
                         type="button"
                         onClick={() => speakResponse(msg.text, msg.language || currentLang, { haltAutoResume: true })}
@@ -941,6 +1010,9 @@ export default function SanctuaryChat({
                       </button>
                       <span>• {msg.source || "aura"}</span>
                       {msg.meta?.intent ? <span>• {msg.meta.intent}</span> : null}
+                      {msg.meta?.detectedIntents?.length > 1 ? (
+                        <span>• [{msg.meta.detectedIntents.join(", ")}]</span>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>

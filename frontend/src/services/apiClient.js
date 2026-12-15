@@ -179,6 +179,12 @@ export function createAuraApi(endpointsState) {
       });
     },
 
+    verifyGemini() {
+      return requestJson(aiBase, aiPath("/gemini/verify"), {
+        service: "ai_engine (8000)",
+      });
+    },
+
     startScreening({ sessionId, instrument = "phq9", language = "en" }) {
       return requestJson(aiBase, aiPath("/screening/start"), {
         method: "POST",
