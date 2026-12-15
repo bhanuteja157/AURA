@@ -44,6 +44,29 @@ const DISC_LABELS = {
   C: "Clear & Structured",
 };
 
+function isComputerActivityRequest(rawText) {
+  const t = String(rawText || "").trim().toLowerCase();
+  if (!t) return false;
+  // Never route clinical distress, emotional counseling, healthcare care-seeking, or basic wellness via desktop planner.
+  if (
+    /\b(suicide|kill myself|end my life|hurt myself|harm myself|hopeless|hospital|clinic|appointment|safebridge|handoff|phq|gad|check-in|feel anxious|feel stressed|feeling overwhelmed)\b/i.test(
+      t
+    )
+  ) {
+    return false;
+  }
+  return (
+    /\b(java|python|dsa|dbms|os|calculus|physics|chemistry)\s+(exam|revision|notes)\b/i.test(t) ||
+    /\bcreate\s+(?:a\s+)?.*revision\s+schedule\b/i.test(t) ||
+    /\bexam\s+tomorrow.*prepare\b/i.test(t) ||
+    /\b(?:find|search|summarize|organize)\b.*\b(?:study files|java files|study materials|revision guide)\b/i.test(t) ||
+    /\b(?:run|start)\s+(?:good morning|study mode|focus mode|night mode)\s*(?:routine)?\b/i.test(t) ||
+    /\b(?:system telemetry|cpu and ram|battery status|analyze my screen|visible error on screen|summarize wikipedia)\b/i.test(
+      t
+    )
+  );
+}
+
 export default function SanctuaryChat({
   api,
   services,
@@ -70,6 +93,9 @@ export default function SanctuaryChat({
   const [pendingCloudVoiceReply, setPendingCloudVoiceReply] = useState(null);
   const [nextContext, setNextContext] = useState(null);
   const [breakBanner, setBreakBanner] = useState(null);
+  const [agentPlan, setAgentPlan] = useState(null);
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [backendAvatar, setBackendAvatar] = useState({ statusMessage: "", progressPercent: 0 });
   const [speechCaps, setSpeechCaps] = useState(() => getSpeechCapabilities());
   const [aiInsights, setAiInsights] = useState({
     discStyle: "S",
@@ -98,6 +124,7 @@ export default function SanctuaryChat({
   const micMutedRef = useRef(micMuted);
   const autoSpeakRef = useRef(autoSpeak);
   const orbStateRef = useRef(orbState);
+  const agentPlanRef = useRef(agentPlan);
   const currentLangRef = useRef(activeSession?.language || "en");
   const cloudConsentRef = useRef(aiInsights.cloudConsentGranted);
 
@@ -220,6 +247,48 @@ export default function SanctuaryChat({
     };
   }, [api, services?.healthcare?.available, services?.desktop?.available, services?.ai?.available, activeSession?.sessionId]);
 
+  useEffect(() => {
+    if (!services?.ai?.available || !activeSession?.sessionId || !api.getAvatarStreamUrl) return;
+    if (typeof EventSource === "undefined") return;
+
+    let es = null;
+    try {
+      es = new EventSource(api.getAvatarStreamUrl(activeSession.sessionId));
+      es.addEventListener("avatar_state", (ev) => {
+        try {
+          const data = JSON.parse(ev.data || "{}");
+          if (data.status_message !== undefined) {
+            setBackendAvatar({
+              statusMessage: data.status_message || "",
+              progressPercent: Number(data.progress_percent || 0),
+            });
+          }
+          const st = data.state;
+          if (
+            ["planning", "awaiting_approval", "executing", "completed", "failed", "paused", "waiting_for_user"].includes(
+              st
+            ) &&
+            orbStateRef.current !== "listening" &&
+            orbStateRef.current !== "speaking"
+          ) {
+            setOrbState(st);
+          }
+        } catch {
+          // Ignore malformed event frames gracefully
+        }
+      });
+    } catch {
+      // Fallback polling remains available via desktop panel / manual actions
+    }
+    return () => {
+      try {
+        es?.close?.();
+      } catch {
+        // Ignore stream close errors
+      }
+    };
+  }, [api, services?.ai?.available, activeSession?.sessionId]);
+
   const submitMessageRef = useRef(null);
 
   const beginListening = useCallback(
@@ -326,7 +395,11 @@ export default function SanctuaryChat({
         },
         onEnd: () => {
           setSpeechSourceLabel("");
-          setOrbState((prev) => (prev === "escalation" ? "escalation" : "idle"));
+          setOrbState((prev) => {
+            if (prev === "escalation") return "escalation";
+            if (agentPlanRef.current?.status === "awaiting_approval") return "awaiting_approval";
+            return "idle";
+          });
           if (!haltAutoResume) {
             scheduleListeningResume();
           }
@@ -479,6 +552,47 @@ export default function SanctuaryChat({
       });
       setOrbState("thinking");
 
+      if (services?.ai?.available && api.planAgentTask && isComputerActivityRequest(trimmed)) {
+        try {
+          const plan = await api.planAgentTask({
+            sessionId: activeSession.sessionId,
+            command: trimmed,
+            language: currentLangRef.current,
+          });
+          setAgentPlan(plan);
+          if (plan.status === "escalated_for_safety") {
+            setOrbState("waiting_for_user");
+            const crisisMsg =
+              (plan.errors && plan.errors[0]) ||
+              "Tele-MANAS 14416 and Emergency 112 are ready for immediate human support.";
+            onAppendMessage({
+              role: "assistant",
+              text: crisisMsg,
+              language: currentLangRef.current,
+              source: "agent_safety",
+            });
+            onOpenEscalation([], crisisMsg);
+            speakResponse(crisisMsg, currentLangRef.current, { haltAutoResume: true });
+            return;
+          }
+          setOrbState("awaiting_approval");
+          const summary =
+            plan.pending_permissions?.human_summary ||
+            `Prepared ${plan.total_steps || 1}-step workspace plan awaiting your approval.`;
+          const reply = `I have prepared an approval-gated plan: ${summary}. Nothing runs until you approve.`;
+          onAppendMessage({
+            role: "assistant",
+            text: reply,
+            language: currentLangRef.current,
+            source: "agent_planner",
+          });
+          speakResponse(reply, currentLangRef.current);
+          return;
+        } catch {
+          // Fall through cleanly to normal conversational AI orchestrator on planner error
+        }
+      }
+
       if (services?.ai?.available) {
         try {
           const aiRes = await api.sendAiMessage({
@@ -562,6 +676,10 @@ export default function SanctuaryChat({
   useEffect(() => {
     submitMessageRef.current = submitMessage;
   }, [submitMessage]);
+
+  useEffect(() => {
+    agentPlanRef.current = agentPlan;
+  }, [agentPlan]);
 
   const handleToggleListen = () => {
     if (orbState === "speaking") {
@@ -739,6 +857,8 @@ export default function SanctuaryChat({
                 micMuted={micMuted}
                 voiceSessionActive={voiceSessionActive}
                 speechSourceLabel={speechSourceLabel}
+                backendStatusLabel={backendAvatar.statusMessage}
+                progressPercent={backendAvatar.progressPercent}
                 onToggleListen={handleToggleListen}
                 interimTranscript={interimText}
               />
@@ -1021,6 +1141,172 @@ export default function SanctuaryChat({
                   >
                     Keep Strictly Local
                   </button>
+                </div>
+              </div>
+            ) : null}
+
+            {agentPlan ? (
+              <div className="rounded-xl border border-[#1F4D36]/40 bg-[#F2F6F2] px-4 py-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-[#1F4D36]">
+                    <MonitorCheck className="h-4 w-4" />
+                    Agent Activity Plan ({agentPlan.status} • {agentPlan.progress_percent || 0}%)
+                  </div>
+                  <span className="font-mono text-[10px] text-[#525E57]">
+                    {agentPlan.model_used || "rule_based_fallback"}
+                  </span>
+                </div>
+                <p className="mt-1 font-medium text-[#1F2923]">{agentPlan.current_goal}</p>
+                {Array.isArray(agentPlan.proposed_plan) && agentPlan.proposed_plan.length > 0 ? (
+                  <ol className="mt-1.5 list-inside list-decimal space-y-0.5 text-[#4B5850]">
+                    {agentPlan.proposed_plan.map((st) => (
+                      <li key={st.step_index}>{st.description}</li>
+                    ))}
+                  </ol>
+                ) : null}
+                {agentPlan.errors?.length > 0 ? (
+                  <p className="mt-1.5 font-medium text-rose-800">{agentPlan.errors[0]}</p>
+                ) : null}
+                {agentPlan.verification_passed ? (
+                  <p className="mt-1.5 font-semibold text-[#1F4D36]">
+                    Verified {agentPlan.completed_actions?.length || 0} completed steps cleanly.
+                  </p>
+                ) : null}
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {agentPlan.status === "awaiting_approval" ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={agentBusy}
+                        onClick={async () => {
+                          setAgentBusy(true);
+                          try {
+                            const res = await api.approveAgentPlan({
+                              planId: agentPlan.plan_id,
+                              sessionId: agentPlan.session_id,
+                              approvalToken: agentPlan.pending_permissions?.approval_token,
+                            });
+                            setAgentPlan(res);
+                            setOrbState(res.status === "completed" ? "completed" : "failed");
+                            onAppendMessage({
+                              role: "assistant",
+                              text: res.verification_passed
+                                ? `Completed and verified all ${res.completed_actions?.length || 0} steps for "${res.current_goal}".`
+                                : res.errors?.[0] || "Agent execution finished with issues.",
+                              language: currentLangRef.current,
+                              source: "agent_execution",
+                            });
+                          } catch (err) {
+                            setSpeechNotice(err.message);
+                          } finally {
+                            setAgentBusy(false);
+                          }
+                        }}
+                        className="rounded-lg bg-[#1F4D36] px-3 py-1.5 font-semibold text-white hover:bg-[#163827] disabled:opacity-50 cursor-pointer"
+                      >
+                        Approve &amp; Execute
+                      </button>
+                      <button
+                        type="button"
+                        disabled={agentBusy}
+                        onClick={async () => {
+                          setAgentBusy(true);
+                          try {
+                            const res = await api.rejectAgentPlan({
+                              planId: agentPlan.plan_id,
+                              sessionId: agentPlan.session_id,
+                              approvalToken: agentPlan.pending_permissions?.approval_token,
+                              reason: "Declined in conversation",
+                            });
+                            setAgentPlan(res);
+                            setOrbState("idle");
+                          } catch (err) {
+                            setSpeechNotice(err.message);
+                          } finally {
+                            setAgentBusy(false);
+                          }
+                        }}
+                        className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 font-medium text-rose-800 hover:bg-rose-50 cursor-pointer"
+                      >
+                        Reject
+                      </button>
+                    </>
+                  ) : null}
+                  {["awaiting_approval", "executing"].includes(agentPlan.status) ? (
+                    <button
+                      type="button"
+                      disabled={agentBusy}
+                      onClick={async () => {
+                        setAgentBusy(true);
+                        try {
+                          const res = await api.pauseAgentPlan({
+                            planId: agentPlan.plan_id,
+                            sessionId: agentPlan.session_id,
+                            approvalToken: agentPlan.pending_permissions?.approval_token,
+                          });
+                          setAgentPlan(res);
+                          setOrbState("paused");
+                        } catch (err) {
+                          setSpeechNotice(err.message);
+                        } finally {
+                          setAgentBusy(false);
+                        }
+                      }}
+                      className="rounded-lg border border-[#D5D3C7] bg-white px-3 py-1.5 font-medium text-[#1F2923] cursor-pointer"
+                    >
+                      Pause
+                    </button>
+                  ) : null}
+                  {agentPlan.status === "paused" ? (
+                    <button
+                      type="button"
+                      disabled={agentBusy}
+                      onClick={async () => {
+                        setAgentBusy(true);
+                        try {
+                          const res = await api.resumeAgentPlan({
+                            planId: agentPlan.plan_id,
+                            sessionId: agentPlan.session_id,
+                            approvalToken: agentPlan.pending_permissions?.approval_token,
+                          });
+                          setAgentPlan(res);
+                          setOrbState(res.status === "completed" ? "completed" : "idle");
+                        } catch (err) {
+                          setSpeechNotice(err.message);
+                        } finally {
+                          setAgentBusy(false);
+                        }
+                      }}
+                      className="rounded-lg bg-[#1F4D36] px-3 py-1.5 font-semibold text-white cursor-pointer"
+                    >
+                      Resume
+                    </button>
+                  ) : null}
+                  {["awaiting_approval", "paused", "executing"].includes(agentPlan.status) ? (
+                    <button
+                      type="button"
+                      disabled={agentBusy}
+                      onClick={async () => {
+                        setAgentBusy(true);
+                        try {
+                          const res = await api.cancelAgentPlan({
+                            planId: agentPlan.plan_id,
+                            sessionId: agentPlan.session_id,
+                            approvalToken: agentPlan.pending_permissions?.approval_token,
+                          });
+                          setAgentPlan(res);
+                          setOrbState("idle");
+                        } catch (err) {
+                          setSpeechNotice(err.message);
+                        } finally {
+                          setAgentBusy(false);
+                        }
+                      }}
+                      className="rounded-lg border border-[#D5D3C7] bg-white px-3 py-1.5 font-medium text-[#525E57] cursor-pointer"
+                    >
+                      Cancel Plan
+                    </button>
+                  ) : null}
                 </div>
               </div>
             ) : null}

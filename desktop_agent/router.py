@@ -8,6 +8,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from desktop_agent.agentic_routes import create_extended_desktop_router
 from desktop_agent.config import DEFAULT_NIGHT_END_HOUR, DEFAULT_NIGHT_START_HOUR
 from desktop_agent.executor import DesktopAutomationEngine
 from desktop_agent.safety import SafetyPolicyError, format_utc, utc_now
@@ -343,4 +344,5 @@ def create_desktop_router(
         """Clear urgent human-care escalation lock once safe to resume desktop tasks."""
         return engine.safebridge.resolve_escalation(payload)
 
+    router.include_router(create_extended_desktop_router(engine))
     return router

@@ -7,14 +7,17 @@ from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException
 
+from ai_engine.agent_planner import AgenticPlanner
+from ai_engine.agentic_routes import create_agentic_router
+from ai_engine.avatar_events import AvatarEventBus
 from ai_engine.config import (
     DEFAULT_GEMINI_MODEL,
     GEMINI_TTS_MODELS,
     SERVICE_NAME,
     SERVICE_VERSION,
     SUPPORTED_LANGUAGES,
-    get_gemini_api_key,
 )
+from ai_engine.model_provider import ModelProviderRouter
 from ai_engine.orchestrator import AURAOrchestrator
 from ai_engine.schemas import (
     CloudConsentRequest,
@@ -30,14 +33,58 @@ from ai_engine.schemas import (
     WaitMentoringRequest,
     WaitMentoringResponse,
 )
+from ai_engine.sqlite_memory import AssistantMemoryStore
 
 orchestrator = AURAOrchestrator()
+memory_store = AssistantMemoryStore()
+model_router = ModelProviderRouter(gemini_client=orchestrator.gemini)
+avatar_bus = AvatarEventBus()
+agent_planner = AgenticPlanner(
+    memory_store=memory_store,
+    model_router=model_router,
+    avatar_bus=avatar_bus,
+)
+routine_manager: Any = None
+
 router = APIRouter(prefix="/api/ai", tags=["AI Engine & Mentoring"])
+agentic_router = create_agentic_router(
+    memory_store=memory_store,
+    model_router=model_router,
+    avatar_bus=avatar_bus,
+    planner=agent_planner,
+    routine_getter=lambda: routine_manager,
+)
 
 
 def bind_desktop_engine(engine: Any, task_manager: Any = None) -> None:
-    """Called by root main.py to wire in-process Desktop Agent execution."""
+    """Called by root main.py to wire in-process Desktop Agent execution and routines."""
+    global routine_manager
     orchestrator.bind_desktop(engine, task_manager)
+    if routine_manager is None:
+        try:
+            from desktop_agent.routines import RoutineManager
+
+            routine_manager = RoutineManager(
+                memory_store,
+                on_scheduled_trigger=lambda r: avatar_bus.emit(
+                    session_id="scheduled",
+                    state="awaiting_approval",
+                    status_message=f"Scheduled routine '{r.get('name')}' ready for approval.",
+                ),
+            )
+        except Exception:
+            routine_manager = None
+    agent_planner.bind_runtime(engine, routine_manager)
+
+
+def shutdown() -> None:
+    """Cleanly stop routine scheduler when FastAPI shuts down."""
+    global routine_manager
+    if routine_manager is not None:
+        try:
+            routine_manager.shutdown()
+        finally:
+            routine_manager = None
 
 
 def bind_healthcare_referral(handler: Callable[[dict[str, Any]], dict[str, Any]] | None) -> None:
@@ -73,6 +120,8 @@ def ai_health() -> dict[str, Any]:
         "supported_languages": list(SUPPORTED_LANGUAGES.keys()),
         "desktop_bound": orchestrator.desktop_engine is not None,
         "healthcare_bound": orchestrator.healthcare_referral_handler is not None,
+        "assistant_memory_ready": True,
+        "avatar_events_ready": True,
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
 
@@ -99,7 +148,29 @@ def synthesize_speech(payload: TtsRequest) -> TtsResponse:
 @router.post("/respond", response_model=RespondResponse)
 def ai_respond(payload: RespondRequest) -> RespondResponse:
     """Process one empathetic, multilingual, approval-gated conversation turn."""
-    return orchestrator.handle_turn(payload)
+    sid = payload.session_id or "default-session"
+    avatar_bus.emit(session_id=sid, state="thinking", status_message="Understanding your message...")
+    res = orchestrator.handle_turn(payload)
+    if res.desktop_task and res.desktop_task.state == "proposed":
+        avatar_bus.emit(
+            session_id=res.session_id,
+            state="awaiting_approval",
+            status_message=res.desktop_task.human_summary or "Desktop permission requested.",
+            task_id=res.desktop_task.task_id,
+        )
+    elif res.risk_level in ("urgent", "crisis"):
+        avatar_bus.emit(
+            session_id=res.session_id,
+            state="waiting_for_user",
+            status_message="Tele-MANAS 14416 / Emergency 112 support prioritized.",
+        )
+    else:
+        avatar_bus.emit(
+            session_id=res.session_id,
+            state="speaking",
+            status_message="AURA replied",
+        )
+    return res
 
 
 @router.get("/session/{session_id}")

@@ -490,5 +490,241 @@ export function createAuraApi(endpointsState) {
         service: "desktop_agent (8001/8000)",
       });
     },
+
+    // --- Agentic Intelligence, Avatar Events, Routines, Memory & Extended Desktop (Tarun integration) ---
+    getModelStatus() {
+      return requestJson(aiBase, aiPath("/models"), { service: "ai_engine (8000)" });
+    },
+
+    planAgentTask({ sessionId, command, language = null, approvedFolder = null }) {
+      return requestJson(dtBase, "/api/agent/plan", {
+        method: "POST",
+        body: {
+          session_id: sessionId,
+          command,
+          language,
+          approved_folder: approvedFolder,
+        },
+        service: "agent_planner (8000)",
+      });
+    },
+
+    approveAgentPlan({ planId, sessionId, approvalToken }) {
+      return requestJson(dtBase, "/api/agent/approve", {
+        method: "POST",
+        body: { plan_id: planId, session_id: sessionId, approval_token: approvalToken },
+        service: "agent_planner (8000)",
+      });
+    },
+
+    rejectAgentPlan({ planId, sessionId, approvalToken = null, reason = null }) {
+      return requestJson(dtBase, "/api/agent/reject", {
+        method: "POST",
+        body: { plan_id: planId, session_id: sessionId, approval_token: approvalToken, reason },
+        service: "agent_planner (8000)",
+      });
+    },
+
+    pauseAgentPlan({ planId, sessionId, approvalToken = null, reason = null }) {
+      return requestJson(dtBase, "/api/agent/pause", {
+        method: "POST",
+        body: { plan_id: planId, session_id: sessionId, approval_token: approvalToken, reason },
+        service: "agent_planner (8000)",
+      });
+    },
+
+    resumeAgentPlan({ planId, sessionId, approvalToken = null }) {
+      return requestJson(dtBase, "/api/agent/resume", {
+        method: "POST",
+        body: { plan_id: planId, session_id: sessionId, approval_token: approvalToken },
+        service: "agent_planner (8000)",
+      });
+    },
+
+    cancelAgentPlan({ planId, sessionId, approvalToken = null, reason = null }) {
+      return requestJson(dtBase, "/api/agent/cancel", {
+        method: "POST",
+        body: { plan_id: planId, session_id: sessionId, approval_token: approvalToken, reason },
+        service: "agent_planner (8000)",
+      });
+    },
+
+    stopAgentAll(sessionId = null) {
+      const qs = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+      return requestJson(dtBase, `/api/agent/stop${qs}`, {
+        method: "POST",
+        service: "agent_planner (8000)",
+      });
+    },
+
+    getAgentActivity(sessionId) {
+      const qs = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+      return requestJson(dtBase, `/api/agent/activity${qs}`, { service: "agent_planner (8000)" });
+    },
+
+    getAvatarState(sessionId) {
+      const qs = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+      return requestJson(dtBase, `/api/avatar/state${qs}`, { service: "avatar_events (8000)" });
+    },
+
+    publishAvatarState({ sessionId, state, statusMessage = "", progressPercent = 0, taskId = null }) {
+      return requestJson(dtBase, "/api/avatar/state", {
+        method: "POST",
+        body: {
+          session_id: sessionId,
+          state,
+          status_message: statusMessage,
+          progress_percent: progressPercent,
+          task_id: taskId,
+        },
+        service: "avatar_events (8000)",
+      });
+    },
+
+    getAvatarStreamUrl(sessionId) {
+      return `${dtBase}/api/avatar/events/stream?session_id=${encodeURIComponent(sessionId || "default-session")}`;
+    },
+
+    getSystemTelemetry() {
+      return requestJson(dtBase, "/api/desktop/system/telemetry", { service: "desktop_agent (8001/8000)" });
+    },
+
+    adjustSystemVolume(payload) {
+      return requestJson(dtBase, "/api/desktop/system/volume", {
+        method: "POST",
+        body: payload,
+        service: "desktop_agent (8001/8000)",
+      });
+    },
+
+    manageDesktopWindow(payload) {
+      return requestJson(dtBase, "/api/desktop/system/window", {
+        method: "POST",
+        body: payload,
+        service: "desktop_agent (8001/8000)",
+      });
+    },
+
+    analyzeScreen(payload) {
+      return requestJson(dtBase, "/api/desktop/screen/analyze", {
+        method: "POST",
+        body: payload,
+        service: "desktop_agent (8001/8000)",
+      });
+    },
+
+    searchDesktopFiles({ q = "", folder = null, extensions = null, recentHours = null, limit = 25 } = {}) {
+      const qs = new URLSearchParams();
+      if (q) qs.set("q", q);
+      if (folder) qs.set("folder", folder);
+      if (extensions) qs.set("extensions", extensions);
+      if (recentHours) qs.set("recent_hours", String(recentHours));
+      qs.set("limit", String(limit));
+      return requestJson(dtBase, `/api/desktop/files/search?${qs.toString()}`, {
+        service: "desktop_agent (8001/8000)",
+      });
+    },
+
+    summarizeDesktopFile(payload) {
+      return requestJson(dtBase, "/api/desktop/files/summarize", {
+        method: "POST",
+        body: payload,
+        service: "desktop_agent (8001/8000)",
+      });
+    },
+
+    organizeDesktopFiles(payload) {
+      return requestJson(dtBase, "/api/desktop/files/organize", {
+        method: "POST",
+        body: payload,
+        service: "desktop_agent (8001/8000)",
+      });
+    },
+
+    getBrowserSearchUrl(query, provider = "wikipedia") {
+      return requestJson(
+        dtBase,
+        `/api/desktop/browser/search-url?query=${encodeURIComponent(query)}&provider=${encodeURIComponent(provider)}`,
+        { service: "desktop_agent (8001/8000)" }
+      );
+    },
+
+    summarizeWebpage(payload) {
+      return requestJson(dtBase, "/api/desktop/browser/summarize", {
+        method: "POST",
+        body: payload,
+        service: "desktop_agent (8001/8000)",
+      });
+    },
+
+    getAssistantMemory(profileId = "default") {
+      return requestJson(dtBase, `/api/memory?profile_id=${encodeURIComponent(profileId)}`, {
+        service: "assistant_memory (8000)",
+      });
+    },
+
+    updateAssistantMemory(payload) {
+      return requestJson(dtBase, "/api/memory", {
+        method: "PUT",
+        body: payload,
+        service: "assistant_memory (8000)",
+      });
+    },
+
+    deleteAssistantMemoryKey(key, profileId = "default") {
+      return requestJson(
+        dtBase,
+        `/api/memory/${encodeURIComponent(key)}?profile_id=${encodeURIComponent(profileId)}`,
+        { method: "DELETE", service: "assistant_memory (8000)" }
+      );
+    },
+
+    clearAssistantMemory(profileId = "default") {
+      return requestJson(dtBase, `/api/memory/clear?profile_id=${encodeURIComponent(profileId)}`, {
+        method: "POST",
+        service: "assistant_memory (8000)",
+      });
+    },
+
+    getRoutines() {
+      return requestJson(dtBase, "/api/routines", { service: "routines (8000)" });
+    },
+
+    saveRoutine(payload) {
+      return requestJson(dtBase, "/api/routines", {
+        method: "POST",
+        body: payload,
+        service: "routines (8000)",
+      });
+    },
+
+    runRoutine(routineId, sessionId) {
+      return requestJson(dtBase, `/api/routines/${encodeURIComponent(routineId)}/run`, {
+        method: "POST",
+        body: { session_id: sessionId },
+        service: "routines (8000)",
+      });
+    },
+
+    pauseRoutine(routineId) {
+      return requestJson(dtBase, `/api/routines/${encodeURIComponent(routineId)}/pause`, {
+        method: "POST",
+        service: "routines (8000)",
+      });
+    },
+
+    resumeRoutine(routineId) {
+      return requestJson(dtBase, `/api/routines/${encodeURIComponent(routineId)}/resume`, {
+        method: "POST",
+        service: "routines (8000)",
+      });
+    },
+
+    deleteRoutine(routineId) {
+      return requestJson(dtBase, `/api/routines/${encodeURIComponent(routineId)}`, {
+        method: "DELETE",
+        service: "routines (8000)",
+      });
+    },
   };
 }

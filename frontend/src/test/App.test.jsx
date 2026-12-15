@@ -774,4 +774,143 @@ describe("AURA Frontend MVP", () => {
     expect(container.querySelector("[data-orb-state]")?.getAttribute("data-orb-state")).toBe("muted");
     expect(document.querySelectorAll('input[type="checkbox"]').length).toBe(0);
   });
+
+  it("connects SanctuaryChat composer to /api/agent/plan for computer tasks without hijacking wellness chat and wires Desktop Companion APIs", async () => {
+    const jsonResp = (data, status = 200) =>
+      Promise.resolve(new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } }));
+
+    const calledUrls = [];
+    const proposedPlan = {
+      plan_id: "plan_java_1",
+      session_id: "sess_ui_1",
+      current_goal: "Java exam tomorrow. Help me prepare.",
+      language: "en",
+      status: "awaiting_approval",
+      proposed_plan: [
+        { step_index: 1, kind: "file_search", description: "Search approved folders for Java notes", requires_approval: true },
+        { step_index: 2, kind: "desktop_action", description: "Create Java revision schedule", requires_approval: true },
+      ],
+      current_step: 0,
+      total_steps: 2,
+      progress_percent: 0,
+      pending_permissions: {
+        approval_id: "aprv_1",
+        approval_token: "agent_tok_123",
+        risk_level: "medium",
+        expires_in_seconds: 120,
+        human_summary: "1) Search approved folders; 2) Create Java revision schedule",
+      },
+      completed_actions: [],
+      errors: [],
+      verification_passed: false,
+      model_used: "rule_based_fallback",
+      llm_used: false,
+    };
+
+    globalThis.fetch = vi.fn((url, opts = {}) => {
+      calledUrls.push(url);
+      if (url.includes("/api/system/modules")) {
+        return jsonResp({
+          service: "aura_unified",
+          modules: {
+            desktop_agent: { available: true, mounted_prefix: "/api/desktop" },
+            ai_engine: { available: true, mounted_prefix: "/api/ai" },
+            healthcare: { available: true, mounted_prefix: "/api/healthcare" },
+          },
+        });
+      }
+      if (url.includes("/api/ai/respond")) {
+        return jsonResp({
+          session_id: "sess_ui_1",
+          reply_text: "I hear that you feel anxious. Let's take this calmly.",
+          voice_text: "I hear that you feel anxious. Let's take this calmly.",
+          language: "en",
+          intent: "stress_guidance",
+          risk_level: "low",
+        });
+      }
+      if (url.includes("/api/agent/plan")) {
+        return jsonResp(proposedPlan);
+      }
+      if (url.includes("/api/agent/approve")) {
+        return jsonResp({
+          ...proposedPlan,
+          status: "completed",
+          progress_percent: 100,
+          pending_permissions: null,
+          completed_actions: [{ step_index: 1, description: "Searched files", verified: true }],
+          verification_passed: true,
+        });
+      }
+      if (url.includes("/api/desktop/system/telemetry")) {
+        return jsonResp({ cpu_percent: 23.4, memory: { percent: 54.2, total_gb: 16 }, battery: { available: true, percent: 88 } });
+      }
+      if (url.includes("/api/routines") && opts.method !== "POST") {
+        return jsonResp({
+          presets: [{ routine_id: "preset_study_mode", preset_type: "study_mode", name: "Study Mode" }],
+          custom_routines: [],
+          scheduler_running: true,
+        });
+      }
+      if (url.includes("/api/routines/study_mode/run")) {
+        return jsonResp({ routine_briefing: { name: "Study Mode" }, agent_plan: proposedPlan });
+      }
+      if (url.includes("/api/memory") && opts.method !== "PUT") {
+        return jsonResp({ profile_id: "default", study_subjects: ["Java"], preferences: {} });
+      }
+      if (url.includes("/api/desktop/files/search")) {
+        return jsonResp({ files: [{ name: "Java_Notes.md", path: "C:/docs/Java_Notes.md" }] });
+      }
+      if (url.includes("/api/desktop/screen/analyze")) {
+        return jsonResp({ active_window: { title: "VS Code — Main.java" }, detected_errors: [] });
+      }
+      if (url.includes("/api/desktop/status")) return jsonResp({ active_window: { title: "VS Code" } });
+      if (url.includes("/api/desktop/calm/analyze")) return jsonResp({ distracting_count: 1 });
+      if (url.includes("/api/desktop/winddown/check")) return jsonResp({ is_night_time: false, brightness_supported: false });
+      if (url.includes("/api/desktop/session")) return jsonResp({ break_recommended: false, conversation_paused: false });
+      if (url.includes("/api/agent/activity")) return jsonResp({ active_plan: null, recent_plans: [] });
+      if (url.includes("/api/desktop/events")) return jsonResp({ events: [] });
+      return jsonResp({});
+    });
+
+    const { container } = render(<App />);
+
+    // 1. Open Talk to AURA -> Wellness turn MUST route through /api/ai/respond (not /api/agent/plan)
+    fireEvent.click(screen.getAllByText("Talk to AURA")[0]);
+    const chatInput = await screen.findByPlaceholderText(/Share what feels heavy/i);
+    fireEvent.change(chatInput, { target: { value: "I feel anxious about my studies" } });
+    fireEvent.submit(chatInput.closest("form"));
+    await waitFor(() => expect(calledUrls.some((u) => u.includes("/api/ai/respond"))).toBe(true));
+    expect(calledUrls.some((u) => u.includes("/api/agent/plan"))).toBe(false);
+
+    // 2. Explicit computer task MUST route through /api/agent/plan -> awaiting_approval -> Approve & Execute
+    fireEvent.change(chatInput, { target: { value: "AURA, I have a Java exam tomorrow. Help me prepare." } });
+    fireEvent.submit(chatInput.closest("form"));
+
+    await waitFor(() => {
+      expect(calledUrls.some((u) => u.includes("/api/agent/plan"))).toBe(true);
+      expect(screen.getByText(/Approve & Execute/i)).toBeInTheDocument();
+      const orbAttr = container.querySelector("[data-orb-state]")?.getAttribute("data-orb-state");
+      expect(["awaiting_approval", "speaking"]).toContain(orbAttr);
+    });
+
+    fireEvent.click(screen.getByText(/Approve & Execute/i));
+    await waitFor(() => {
+      expect(calledUrls.some((u) => u.includes("/api/agent/approve"))).toBe(true);
+      expect(screen.getByText(/Verified 1 completed steps cleanly/i)).toBeInTheDocument();
+      expect(container.querySelector("[data-orb-state]")?.getAttribute("data-orb-state")).toBe("completed");
+    });
+
+    // 3. Open Desktop Companion -> Telemetry, Routines, Files, Screen Consent & Memory all live
+    fireEvent.click(screen.getByText("Desktop Companion"));
+    await waitFor(() => {
+      expect(screen.getByText(/CPU 23.4% • RAM 54.2%/i)).toBeInTheDocument();
+      expect(screen.getByText("Propose Study Mode")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText("Inspect Screen (Consent)"));
+    await waitFor(() => {
+      expect(screen.getByText(/Window: VS Code — Main.java \(Local Only\)/i)).toBeInTheDocument();
+    });
+  });
 });

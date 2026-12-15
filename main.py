@@ -150,13 +150,18 @@ def _integrate_optional_module(
             )
             mount_prefix = "" if already_prefixed else default_prefix
             application.include_router(router, prefix=mount_prefix)
+            routes_count = len(router.routes)
+            extra_router = getattr(mod, "agentic_router", None)
+            if isinstance(extra_router, APIRouter):
+                application.include_router(extra_router)
+                routes_count += len(extra_router.routes)
             return (
                 {
                     "available": True,
                     "status": "loaded",
                     "mounted_prefix": mount_prefix or "/",
                     "integration_mode": "APIRouter",
-                    "routes_count": len(router.routes),
+                    "routes_count": routes_count,
                 },
                 startup_hooks,
                 shutdown_hooks,

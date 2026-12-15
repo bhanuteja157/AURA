@@ -12,3 +12,5 @@ httpx
 google-genai
 python-dotenv
 reportlab
+opencv-python-headless
+apscheduler

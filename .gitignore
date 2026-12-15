@@ -65,6 +65,7 @@ pii/
 **/pii/
 healthcare/data/
 healthcare/storage/
+ai_engine/data/
 recordings/
 **/recordings/
 *.db

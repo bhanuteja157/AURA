@@ -35,6 +35,41 @@ const STATE_STYLES = {
     orbClass: "orb-listening",
     label: "Immediate support ready",
   },
+  planning: {
+    ring: "bg-[#E9F0EA] border-[#2A6F4E] text-[#1F4D36]",
+    orbClass: "orb-thinking",
+    label: "Planning safe steps...",
+  },
+  awaiting_approval: {
+    ring: "bg-amber-50 border-amber-400 text-amber-900",
+    orbClass: "orb-idle",
+    label: "Waiting for your approval",
+  },
+  executing: {
+    ring: "bg-[#D1FAE5] border-[#059669] text-[#065F46]",
+    orbClass: "orb-speaking",
+    label: "Executing approved steps...",
+  },
+  completed: {
+    ring: "bg-[#E9F0EA] border-[#1F4D36] text-[#1F4D36]",
+    orbClass: "orb-idle",
+    label: "Verified complete",
+  },
+  failed: {
+    ring: "bg-rose-50 border-rose-300 text-rose-900",
+    orbClass: "orb-idle",
+    label: "Action failed — tap to speak",
+  },
+  paused: {
+    ring: "bg-slate-100 border-slate-300 text-slate-700",
+    orbClass: "orb-idle",
+    label: "Paused — tap to resume",
+  },
+  waiting_for_user: {
+    ring: "bg-[#FFE4E6] border-[#E11D48] text-[#9F1239]",
+    orbClass: "orb-listening",
+    label: "Human support ready (14416)",
+  },
 };
 
 const BAR_WEIGHTS = [0.4, 0.65, 0.9, 1.0, 0.9, 0.65, 0.4];
@@ -95,6 +130,8 @@ export default function VoiceOrb({
   micMuted = false,
   voiceSessionActive = false,
   speechSourceLabel = "",
+  backendStatusLabel = "",
+  progressPercent = 0,
   onToggleListen,
   interimTranscript = "",
 }) {
@@ -102,9 +139,11 @@ export default function VoiceOrb({
   const style = STATE_STYLES[effectiveState] || STATE_STYLES.idle;
 
   const renderIcon = () => {
-    if (effectiveState === "thinking") return <Loader2 className="h-5 w-5 animate-spin" />;
+    if (effectiveState === "thinking" || effectiveState === "planning" || effectiveState === "executing") {
+      return <Loader2 className="h-5 w-5 animate-spin" />;
+    }
     if (effectiveState === "speaking") return <Volume2 className="h-5 w-5" />;
-    if (effectiveState === "escalation") return <ShieldAlert className="h-5 w-5" />;
+    if (effectiveState === "escalation" || effectiveState === "waiting_for_user") return <ShieldAlert className="h-5 w-5" />;
     if (micMuted || !recognitionSupported) return <MicOff className="h-5 w-5" />;
     return <Mic className="h-5 w-5" />;
   };
@@ -163,7 +202,11 @@ export default function VoiceOrb({
         className={`mt-2 inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${style.ring}`}
       >
         {renderIcon()}
-        <span>{style.label}</span>
+        <span>
+          {backendStatusLabel && ["planning", "awaiting_approval", "executing", "paused", "completed", "failed"].includes(effectiveState)
+            ? `${backendStatusLabel}${progressPercent > 0 && effectiveState === "executing" ? ` (${progressPercent}%)` : ""}`
+            : style.label}
+        </span>
       </button>
 
       {speechSourceLabel && effectiveState === "speaking" ? (

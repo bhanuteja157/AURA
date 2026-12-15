@@ -8,7 +8,7 @@ from typing import Any
 from ai_engine.config import HELPLINE_EMERGENCY, HELPLINE_TELE_MANAS
 
 _CRISIS_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b(?:kill myself|end my life|suicide|suicidal|want to die|better off dead|hurt myself|self[- ]?harm|cut myself|overdose|no reason to live)\b", re.I),
+    re.compile(r"\b(?:kill(?:ing)? myself|end(?:ing)? my life|suicide|suicidal|want to die|better off dead|hurt(?:ing)? myself|harm(?:ing)? myself|self[- ]?harm|cut myself|overdose|no reason to live)\b", re.I),
     # Hindi / Devanagari & transliterated
     re.compile(r"(?:आत्महत्या|मर जाना|जीना नहीं|खुद को नुकसान|khud ko nuksan|mar jana|jeena nahi)", re.I),
     # Kannada
