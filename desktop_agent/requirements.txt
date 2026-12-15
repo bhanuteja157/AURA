@@ -5,3 +5,7 @@ pyautogui
 pywinauto
 psutil
 pytest
+pillow
+pypdf
+python-docx
+httpx

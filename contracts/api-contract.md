@@ -2,7 +2,7 @@
 
 This document defines the service ports, security boundaries, shared health check schema, and initial cross-service integration contracts for AURA.
 
-> **Initialization Scope:** Only `desktop_agent` `GET /health` is implemented during repository initialization. All other endpoints below are shared integration contracts for parallel team development.
+> **Implementation Scope:** `desktop_agent` (`/health` and `/api/desktop/*`) is implemented and running on `127.0.0.1:8001`. Sections 5.2–5.4 define integration contracts for `ai_engine`, `healthcare`, and `frontend`.
 
 ---
 
@@ -78,10 +78,25 @@ All non-2xx API responses across services should follow:
 
 ### 5.1 Desktop Agent (`http://127.0.0.1:8001` — Bhanu)
 
-- `GET /health` — Service health verification (**implemented**).
-- `GET /desktop/status` *(planned)* — Returns active window title, foreground app name, and basic `psutil` CPU/memory telemetry.
-- `POST /desktop/action` *(planned)* — Executes a whitelisted desktop automation action (e.g., open app, focus window, type/hotkey with confirmation).
-  - Request:
+All endpoints below are implemented on `127.0.0.1:8001` with CORS restricted to `http://localhost:5173` and `http://127.0.0.1:5173`.
+
+- `GET /health` — Service health verification (**implemented**; schema in Section 3).
+- `GET /api/desktop/actions` — Returns supported action catalog, approved apps (`calculator`, `notepad`, `explorer`, `chrome`, `vscode`), approved websites, user-approved folders, workspace directory, supported document formats (`.txt`, `.md`, `.csv`, `.json`, `.py`, `.pdf`, `.docx`), token TTL (`120s`), and max sequential actions (`10`).
+- `POST /api/desktop/propose` — Validates one or more structured actions against safety allowlists, generates a human-readable proposal, and issues a single-use 120-second `approval_token`.
+  - Supported request shapes (use **one** of `actions`, `action`, or flat `action_type`):
+    ```json
+    {
+      "session_id": "sess_123",
+      "source": "ai_engine",
+      "goal": "Prepare study environment",
+      "actions": [
+        { "action_type": "open_app", "target": "notepad", "params": {}, "delay_seconds": 0.0 },
+        { "action_type": "open_website", "target": "https://khanacademy.org" }
+      ],
+      "requires_confirmation": true
+    }
+    ```
+    Flat single-action shorthand (compatible with initial contract):
     ```json
     {
       "session_id": "sess_123",
@@ -91,15 +106,101 @@ All non-2xx API responses across services should follow:
       "requires_confirmation": true
     }
     ```
+  - Optional parameters: `source` (`"ai_engine" | "frontend" | "user" | "system"`), `goal`, `delay_seconds` (`0.0..10.0` per step), `params` (action-specific, e.g., `path`, `hwnd`, `label`, `include_hidden`, `limit`, `max_chars`, `content`, `tags`, `subjects`, `focus_minutes`, `break_minutes`, `course`, `due_date`, `tasks`, `overwrite`, `open_in_notepad`).
   - Response (`200 OK`):
     ```json
     {
-      "status": "completed",
-      "action_type": "open_app",
-      "detail": "Opened notepad",
-      "timestamp": "2026-12-15T06:00:00Z"
+      "proposal_id": "prop_a1b2c3d4e5f6a7b8",
+      "approval_token": "aura_tok_...",
+      "session_id": "sess_123",
+      "source": "ai_engine",
+      "status": "pending_approval",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "human_summary": "Prepare study environment — Execute 2 sequential actions: 1) Open Notepad; 2) Open approved website https://khanacademy.org",
+      "steps": [],
+      "expires_in_seconds": 120,
+      "created_at": "2026-12-15T06:00:00Z",
+      "expires_at": "2026-12-15T06:02:00Z"
     }
     ```
+- `POST /api/desktop/confirm` — Consumes a single-use `approval_token` and either denies (`approved: false`) or sequentially executes (`approved: true`) the proposed actions.
+  - Request:
+    ```json
+    {
+      "approval_token": "aura_tok_...",
+      "approved": true,
+      "proposal_id": "prop_a1b2c3d4e5f6a7b8",
+      "reason": "Optional patient/user note when approving or denying"
+    }
+    ```
+    (`proposal_id` and `reason` are optional.)
+  - Response (`200 OK`):
+    ```json
+    {
+      "proposal_id": "prop_a1b2c3d4e5f6a7b8",
+      "session_id": "sess_123",
+      "status": "completed",
+      "executed": true,
+      "human_summary": "...",
+      "results": [
+        {
+          "step_index": 1,
+          "action_type": "open_app",
+          "status": "completed",
+          "message": "Opened Notepad",
+          "data": { "app": "notepad", "pid": 12345 }
+        }
+      ],
+      "started_at": "2026-12-15T06:00:05Z",
+      "completed_at": "2026-12-15T06:00:06Z"
+    }
+    ```
+  - Error status codes: `403 APPROVAL_TOKEN_EXPIRED` (past 120s), `404 INVALID_APPROVAL_TOKEN`, `409 TOKEN_ALREADY_USED`, `409 PROPOSAL_CANCELLED`, `400 PROPOSAL_MISMATCH`.
+- `GET /api/desktop/status` — Returns live execution state (`idle` | `running` | `stopping`), `active_task_id`, `pending_proposals_count`, active foreground window metadata, `psutil` system CPU/memory metrics, and recent action history.
+- `POST /api/desktop/stop` — Immediately cancels any running sequential automation between/during steps and invalidates all pending unconsumed proposals.
+  - Response (`200 OK`):
+    ```json
+    {
+      "status": "stopped",
+      "cancelled_active_task": false,
+      "active_task_id": null,
+      "cancelled_pending_proposals": 1,
+      "message": "No active automation task running; pending proposals cleared.",
+      "voice_prompt": "Everything is stopped and pending requests have been cleared.",
+      "timestamp": "2026-12-15T06:00:10Z"
+    }
+    ```
+
+#### 5.1.1 Digital De-Escalation Actions (via `propose` / `tasks/propose`)
+
+Added `ActionType` values (preserve existing 13 actions unchanged):
+- `calm_minimize` — Minimize distracting windows (`SW_MINIMIZE` only, never closes unsaved work). Optional `params`: `hwnds`, `keep_apps`, `distracting_keywords`.
+- `calm_restore` — Restore windows previously minimized by Calm Workspace Mode. Optional `params`: `hwnds`.
+- `cognitive_offload` — Read approved assignment folder/documents non-destructively (originals untouched), extract pending work & deadlines, break tasks into **15-minute activities**, and create a study plan, schedule, and note in `~/Documents/AURA/`. Optional `params`: `files`, `title`, `course`, `due_date`, `open_in_notepad`.
+- `night_winddown` — Apply reversible Night Wind-Down (dim brightness via WMI where supported + minimize distracting windows). Optional `params`: `target_brightness` (`10..100`, default `30`), `minimize_distractions` (`bool`), `hwnds`, `keep_apps`.
+- `revert_night_winddown` — Restore original brightness (if changed) and previously minimized windows.
+
+#### 5.1.2 Calm Workspace, Night Wind-Down & Session Timer Endpoints (Additive)
+
+- `GET /api/desktop/calm/analyze` — Read-only scan returning `distracting_count`, `distracting_windows`, `previously_minimized_count`, `unsaved_work_preserved: true`, `suggestion`, `voice_prompt`, and optional `recommended_action`. Optional query params: `keep_apps`, `distracting_keywords`.
+- `GET /api/desktop/winddown/check` — Detects local system time (`is_night_time`), display brightness capability (`brightness_supported`, `current_brightness`), `bedtime_recommendations`, and distracting windows. Optional query params: `night_start_hour` (`0..23`, default `21`), `night_end_hour` (`0..23`, default `5`).
+- `GET /api/desktop/session` — Returns active focus duration, `recommend_break_after_minutes` (`30..45`), `break_recommended`, `break_remaining_seconds`, `conversation_paused`, `awaiting_patient_response`, `audible_reminder_played`, `reminder_count`, `reminder_suppressed_no_response`, `voice_prompt`, `display_text`, and `recent_events`.
+- `POST /api/desktop/session/start` — Body: `{ "session_id": "sess_123", "recommend_break_after_minutes": 35, "break_duration_minutes": 5 }` (all optional with defaults).
+- `POST /api/desktop/session/timer` — Body: `{ "action": "start_break" | "pause" | "resume" | "cancel", "duration_seconds": 300 }` (`duration_seconds` optional).
+- `POST /api/desktop/session/respond` — Required after a break ends before conversation resumes: `{ "action": "resume_conversation" | "start_break" | "acknowledge", "response_text": "Ready to continue" }`.
+
+#### 5.1.3 Conversational Task Mode & Frontend Events (Additive)
+
+- `POST /api/desktop/tasks/propose` — Accepts AI engine or frontend proposals (`actions`, `action`, or flat `action_type` + optional `goal`, `source`, `session_id`), creating a task in state `proposed` with a single-use 120s `approval_token`, `voice_prompt`, `display_text`, and `progress`.
+- `GET /api/desktop/tasks` — Lists recent tasks (`limit` query param `1..100`).
+- `GET /api/desktop/tasks/{task_id}` — Returns full task state across the 7 lifecycle states: `proposed`, `approved`, `running`, `paused`, `completed`, `declined`, `cancelled`.
+- `POST /api/desktop/tasks/{task_id}/respond` — Accepts natural conversational replies (`utterance`: `"yes, go ahead"`, `"no"`, `"pause"`, `"resume"`, `"cancel"`) or explicit `decision` (`"approve" | "decline" | "pause" | "resume" | "cancel"`), optional `approval_token`, and `reason` (no checkboxes required).
+- `POST /api/desktop/tasks/{task_id}/append` — Dynamically appends validated `actions` to a `proposed`, `approved`, or `paused` task; issues a fresh 120s `approval_token` and requires explicit approval before running new steps.
+- `GET /api/desktop/events` — Returns chronological `EventRecord` items (`event_id`, `event_type`, `category`, `message`, `voice_text`, `task_id`, `session_id`, `data`, `timestamp`) for Ananya's frontend (optional query params: `limit`, `category`).
+  - **Timer events** (`category: "session_timer"`): `session_started`, `break_recommended`, `break_started`, `break_paused`, `break_resumed`, `break_cancelled`, `session_paused`, `session_resumed`, `session_cancelled`, `break_ended_audible` (emitted once when break ends; suppressed if no patient response), `conversation_resumed`.
+  - **Task lifecycle events** (`category: "task_lifecycle"`): `task_proposed`, `task_approved`, `task_running`, `task_step_completed`, `task_paused`, `task_steps_appended`, `task_completed`, `task_declined`, `task_cancelled`, `automation_stopped`.
+  - **De-escalation events** (`category: "calm_workspace" | "night_winddown" | "cognitive_offloading"`): `calm_minimized`, `calm_restored`, `winddown_applied`, `winddown_reverted`, `cognitive_offload_completed`.
 
 ### 5.2 AI Engine (`http://127.0.0.1:8002` — Manish)
 
