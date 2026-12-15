@@ -179,12 +179,14 @@ class AURAOrchestrator:
         desktop_engine: Any | None = None,
         task_manager: Any | None = None,
         healthcare_referral_handler: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        healthcare_bridge: dict[str, Any] | None = None,
     ) -> None:
         self.gemini = gemini_client or GeminiClient()
         self.memory = memory or AnonymousSessionMemory()
         self.desktop_engine = desktop_engine
         self.task_manager = task_manager
         self.healthcare_referral_handler = healthcare_referral_handler
+        self.healthcare_bridge = healthcare_bridge
 
     def bind_desktop(self, engine: Any, task_manager: Any) -> None:
         """Attach in-process DesktopAutomationEngine and ConversationalTaskManager."""
@@ -194,6 +196,10 @@ class AURAOrchestrator:
     def bind_healthcare_referral(self, handler: Callable[[dict[str, Any]], dict[str, Any]] | None) -> None:
         """Attach optional in-process healthcare referral callback from Tarun's module."""
         self.healthcare_referral_handler = handler
+
+    def bind_healthcare_bridge(self, bridge: dict[str, Any] | None) -> None:
+        """Attach full in-process healthcare/SafeBridge bridge functions."""
+        self.healthcare_bridge = bridge
 
     def _propose_desktop_action(
         self,
@@ -427,6 +433,13 @@ class AURAOrchestrator:
         )
         if timer_reply is not None:
             return timer_reply
+
+        # 4b. Connected Healthcare, SafeBridge, Check-in & Handoff PDF integration
+        hc_reply = self._maybe_handle_healthcare_conversation(
+            session, request.user_text, request.context, language, timer_info
+        )
+        if hc_reply is not None:
+            return hc_reply
 
         # 5. Adaptive SafeBridge hospital waiting-room mentoring shortcut
         if request.context.get("waiting_room_mode") or any(
@@ -802,8 +815,289 @@ class AURAOrchestrator:
             )
         return self._advance_screening(session, score_val, answer_text, lang, None)
 
+    def _maybe_handle_healthcare_conversation(
+        self,
+        session: AnonymousSession,
+        user_text: str,
+        context: dict[str, Any],
+        language: LanguageCode,
+        timer_info: dict[str, Any] | None,
+    ) -> RespondResponse | None:
+        """Route hospital discovery, simulated booking, SafeBridge, check-ins, and handoff PDF."""
+        if not self.healthcare_bridge:
+            return None
+
+        t = user_text.lower()
+
+        # A. Explicit patient approval for clinical handoff PDF
+        if any(p in t for p in ("approve handoff", "approve clinical handoff", "generate handoff pdf", "export handoff pdf", "yes generate handoff")) or context.get("patient_approved_handoff") is True:
+            screen_dict: dict[str, str] = {}
+            if session.screening and session.screening.completed:
+                screen_dict[session.screening.instrument.upper()] = (
+                    f"{session.screening.total_score}/{session.screening.max_score} ({session.screening.severity_band})"
+                )
+            payload: dict[str, Any] = {
+                "session_id": session.session_id,
+                "patient_id": str(context.get("patient_id") or session.session_id),
+                "patient_alias": str(context.get("patient_alias") or "Patient (Local Session)"),
+                "patient_approved": True,
+                "screening_results": screen_dict,
+                "notes": str(context.get("notes") or "Generated with explicit patient consent via AURA chat."),
+            }
+            if session.pending_handoff_draft_id:
+                payload["draft_id"] = session.pending_handoff_draft_id
+
+            handoff = self.healthcare_bridge["create_clinical_handoff"](payload)
+            session.pending_handoff_draft_id = None
+            reply = (
+                f"Your one-page clinical handoff PDF ({handoff['pdf_filename']}) is ready with your explicit approval. "
+                f"You can download it at {handoff['download_url']}."
+            )
+            self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
+            return RespondResponse(
+                session_id=session.session_id,
+                reply_text=reply,
+                voice_text=reply,
+                language=language,
+                intent="clinical_handoff_pdf",
+                risk_level="low",
+                disc_style=session.disc_style,
+                bace_barriers=list(session.bace_barriers),
+                session_timer=timer_info,
+                healthcare_data=handoff,
+                model=self.gemini.model,
+                timestamp=_utc_iso(),
+            )
+
+        # B. Handoff preview (requires subsequent patient approval before PDF generation)
+        if any(p in t for p in ("handoff preview", "prepare handoff", "prepare clinical handoff", "doctor summary preview")):
+            preview = self.healthcare_bridge["create_handoff_preview"](
+                {
+                    "session_id": session.session_id,
+                    "patient_id": str(context.get("patient_id") or session.session_id),
+                    "patient_alias": str(context.get("patient_alias") or "Patient (Local Session)"),
+                    "notes": "Draft created in conversation; awaiting patient approval.",
+                }
+            )
+            session.pending_handoff_draft_id = preview["draft_id"]
+            reply = (
+                f"I've prepared an editable clinical handoff preview ({preview['draft_id']}) summarizing your check-ins and appointment status. "
+                "Nothing will be exported until you explicitly say 'approve handoff' to generate the 1-page PDF."
+            )
+            self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
+            return RespondResponse(
+                session_id=session.session_id,
+                reply_text=reply,
+                voice_text=reply,
+                language=language,
+                intent="clinical_handoff_preview",
+                risk_level="low",
+                next_question="Would you like to approve this handoff and generate the 1-page PDF?",
+                disc_style=session.disc_style,
+                bace_barriers=list(session.bace_barriers),
+                session_timer=timer_info,
+                healthcare_data=preview,
+                model=self.gemini.model,
+                timestamp=_utc_iso(),
+            )
+
+        # C. Daily wellbeing check-in (via context["checkin"] or conversational phrase)
+        if isinstance(context.get("checkin"), dict) or any(p in t for p in ("daily check-in", "daily checkin", "log check-in", "record check-in")):
+            chk_ctx = dict(context.get("checkin") or {})
+            mood_m = re.search(r"\bmood\s*[:=]?\s*(\d{1,2})\b", t)
+            sleep_m = re.search(r"\bsleep\s*[:=]?\s*(\d+(?:\.\d+)?)\b", t)
+            diff_m = re.search(r"\bdifficulty\s*[:=]?\s*(\d{1,2})\b", t)
+            trend = "worsening" if "worsening" in t else ("improving" if "improving" in t else str(chk_ctx.get("difficulty_trend") or "stable"))
+            checkin_payload = {
+                "session_id": session.session_id,
+                "patient_id": str(chk_ctx.get("patient_id") or context.get("patient_id") or session.session_id),
+                "mood_score": int(chk_ctx.get("mood_score") or (mood_m.group(1) if mood_m else 5)),
+                "sleep_hours": float(chk_ctx.get("sleep_hours") or (sleep_m.group(1) if sleep_m else 6.0)),
+                "sleep_quality": int(chk_ctx.get("sleep_quality") or 3),
+                "functional_difficulty": int(chk_ctx.get("functional_difficulty") or (diff_m.group(1) if diff_m else 5)),
+                "difficulty_trend": trend,
+                "symptom_notes": str(chk_ctx.get("symptom_notes") or user_text[:250]),
+                "conversational_summary": user_text[:250],
+                "language": language,
+            }
+            chk_res = self.healthcare_bridge["record_checkin"](checkin_payload)
+            cue = chk_res["progress_tracking"]["conversational_followup_cue"]
+            reply = f"I recorded your daily check-in (total check-ins: {chk_res['progress_tracking']['total_checkins']}). {cue}"
+            risk = "urgent" if chk_res.get("escalation_required") else "low"
+            self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
+            return RespondResponse(
+                session_id=session.session_id,
+                reply_text=reply,
+                voice_text=reply,
+                language=language,
+                intent="healthcare_checkin",
+                risk_level=risk,  # type: ignore[arg-type]
+                disc_style=session.disc_style,
+                bace_barriers=list(session.bace_barriers),
+                session_timer=timer_info,
+                safebridge=(
+                    SafeBridgeReferralPayload(
+                        escalated=bool(chk_res.get("escalation_required")),
+                        severity=risk,
+                        tele_manas_number=HELPLINE_TELE_MANAS,
+                        emergency_number=HELPLINE_EMERGENCY,
+                        healthcare_module_available=True,
+                        referral_status="checkin_recorded",
+                        bace_barriers=list(session.bace_barriers),
+                        guidance=cue,
+                        desktop_interrupted=bool(chk_res.get("escalation_required")),
+                    )
+                ),
+                healthcare_data=chk_res,
+                model=self.gemini.model,
+                timestamp=_utc_iso(),
+            )
+
+        # D. Conversational SafeBridge activity state update (no checkboxes)
+        if session.latest_safebridge_activity_id and any(
+            p in t for p in ("accept activity", "complete activity", "done with activity", "skip activity", "decline activity")
+        ):
+            new_state = "accepted"
+            if "complete" in t or "done" in t:
+                new_state = "completed"
+            elif "skip" in t:
+                new_state = "skipped"
+            elif "decline" in t:
+                new_state = "declined"
+            act_res = self.healthcare_bridge["update_activity_state"](
+                session.latest_safebridge_activity_id,
+                new_state,
+                patient_feedback=user_text[:200],
+            )
+            reply = f"Updated your SafeBridge activity to '{new_state}' with zero checkboxes needed."
+            self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
+            return RespondResponse(
+                session_id=session.session_id,
+                reply_text=reply,
+                voice_text=reply,
+                language=language,
+                intent="safebridge_activity_updated",
+                risk_level="low",
+                disc_style=session.disc_style,
+                bace_barriers=list(session.bace_barriers),
+                session_timer=timer_info,
+                healthcare_data=act_res,
+                model=self.gemini.model,
+                timestamp=_utc_iso(),
+            )
+
+        # E. Simulated appointment booking
+        if any(p in t for p in ("book appointment", "schedule appointment", "simulate appointment", "book nimhans", "book ihbas", "book sangath")):
+            provider_id = context.get("provider_id")
+            if not provider_id:
+                if "nimhans" in t:
+                    provider_id = "prov_govt_nimhans"
+                elif "ihbas" in t:
+                    provider_id = "prov_govt_ihbas"
+                elif "sangath" in t:
+                    provider_id = "prov_ngo_sangath"
+                else:
+                    found = self.healthcare_bridge["discover_providers"](language=language)
+                    provs = found.get("providers") or self.healthcare_bridge["discover_providers"]().get("providers", [])
+                    provider_id = provs[0]["provider_id"] if provs else "prov_govt_nimhans"
+
+            trend = "worsening" if "worsening" in t else str(context.get("difficulty_trend") or "stable")
+            appt = self.healthcare_bridge["book_appointment"](
+                {
+                    "session_id": session.session_id,
+                    "patient_id": str(context.get("patient_id") or session.session_id),
+                    "provider_id": provider_id,
+                    "consultation_mode": str(context.get("consultation_mode") or "in_person"),
+                    "symptoms_summary": str(context.get("symptoms_summary") or user_text[:200]),
+                    "difficulty_trend": trend,
+                    "budget_max_inr": context.get("budget_max_inr"),
+                }
+            )
+            reply = (
+                f"Created a simulated appointment with {appt['provider']['name']} "
+                f"(confirmation {appt['confirmation_code']}, scheduled {appt['scheduled_date']}, "
+                f"wait {appt['waiting_period_days']} days) and activated SafeBridge plan {appt['safebridge_plan_id']}."
+            )
+            self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
+            return RespondResponse(
+                session_id=session.session_id,
+                reply_text=reply,
+                voice_text=reply,
+                language=language,
+                intent="appointment_simulated",
+                risk_level="urgent" if appt.get("escalation_required") else "low",
+                disc_style=session.disc_style,
+                bace_barriers=list(session.bace_barriers),
+                session_timer=timer_info,
+                healthcare_data=appt,
+                model=self.gemini.model,
+                timestamp=_utc_iso(),
+            )
+
+        # F. Hospital / provider discovery
+        if any(p in t for p in ("find hospital", "find clinic", "show hospitals", "show providers", "low cost clinic", "affordable hospital", "nearby clinic", "mental health clinic")):
+            city = None
+            for cname in ("bengaluru", "delhi", "pune", "mumbai", "hyderabad", "goa"):
+                if cname in t:
+                    city = "New Delhi" if cname == "delhi" else cname.title()
+                    break
+            max_fee = 100 if any(w in t for w in ("free", "low cost", "affordable", "cheap")) else None
+            res = self.healthcare_bridge["discover_providers"](city=city, max_fee=max_fee)
+            provs = res.get("providers", [])
+            if provs:
+                top_names = ", ".join(f"{p['name']} (INR {p['fee_inr']}, {p['next_available_days']}d wait)" for p in provs[:3])
+                reply = f"I found {len(provs)} simulated care options: {top_names}. Would you like to simulate booking one?"
+            else:
+                reply = "No matching simulated providers were found for those filters, or you can call Tele-MANAS at 14416 anytime."
+            self.memory.append_turn(session.session_id, user_text=user_text, reply_text=reply)
+            return RespondResponse(
+                session_id=session.session_id,
+                reply_text=reply,
+                voice_text=reply,
+                language=language,
+                intent="hospital_discovery",
+                risk_level="low",
+                next_question="Would you like me to simulate booking one of these options?",
+                disc_style=session.disc_style,
+                bace_barriers=list(session.bace_barriers),
+                session_timer=timer_info,
+                healthcare_data=res,
+                model=self.gemini.model,
+                timestamp=_utc_iso(),
+            )
+
+        # G. SafeBridge next waiting-period activity lookup
+        if any(p in t for p in ("next safebridge", "safebridge activity", "waiting plan", "waiting activity")):
+            wm = self.waiting_mentoring(
+                WaitMentoringRequest(
+                    session_id=session.session_id,
+                    minutes_waiting=int(context.get("minutes_waiting", 5)),
+                    user_text=user_text,
+                    language=language,
+                )
+            )
+            self.memory.append_turn(session.session_id, user_text=user_text, reply_text=wm.reply_text)
+            return RespondResponse(
+                session_id=session.session_id,
+                reply_text=wm.reply_text,
+                voice_text=wm.voice_text,
+                language=language,
+                intent="safebridge_mentoring",
+                risk_level="low",
+                next_question=wm.next_question,
+                disc_style=session.disc_style,
+                bace_barriers=wm.bace_barriers,
+                session_timer=timer_info,
+                safebridge=wm.safebridge,
+                healthcare_data=wm.healthcare_data,
+                model=self.gemini.model,
+                timestamp=_utc_iso(),
+            )
+
+        return None
+
     def waiting_mentoring(self, request: WaitMentoringRequest) -> WaitMentoringResponse:
-        """Adaptive SafeBridge mentoring tailored to hospital waiting time and barriers."""
+        """Adaptive SafeBridge mentoring tailored to hospital waiting time, DB plan, and barriers."""
         session = self.memory.get_or_create(request.session_id)
         language = request.language or session.language
         if request.user_text:
@@ -830,6 +1124,19 @@ class AURAOrchestrator:
         if request.appointment_label:
             base_text = f"[{request.appointment_label}] {base_text}"
 
+        hc_next_data: dict[str, Any] | None = None
+        if self.healthcare_bridge and "get_next_activity" in self.healthcare_bridge:
+            try:
+                hc_next_data = self.healthcare_bridge["get_next_activity"](session.session_id)
+                next_act = hc_next_data.get("next_activity")
+                if next_act:
+                    session.latest_safebridge_activity_id = next_act.get("activity_id")
+                conv_prompt = hc_next_data.get("conversation_prompt")
+                if conv_prompt:
+                    base_text = f"{base_text} SafeBridge today ({hc_next_data.get('days_remaining')}d left): {conv_prompt}"
+            except Exception:
+                hc_next_data = None
+
         return WaitMentoringResponse(
             session_id=session.session_id,
             stage=stage_name,  # type: ignore[arg-type]
@@ -841,15 +1148,16 @@ class AURAOrchestrator:
             bace_barriers=list(session.bace_barriers),
             doctor_prep_prompts=prep_prompts,
             safebridge=SafeBridgeReferralPayload(
-                escalated=False,
-                severity="low",
+                escalated=bool(hc_next_data and hc_next_data.get("escalation_required")),
+                severity="urgent" if (hc_next_data and hc_next_data.get("escalation_required")) else "low",
                 tele_manas_number=HELPLINE_TELE_MANAS,
                 emergency_number=HELPLINE_EMERGENCY,
-                healthcare_module_available=self.healthcare_referral_handler is not None,
+                healthcare_module_available=self.healthcare_referral_handler is not None or self.healthcare_bridge is not None,
                 referral_status="waiting_mentoring_active",
                 bace_barriers=list(session.bace_barriers),
                 guidance=base_text,
             ),
+            healthcare_data=hc_next_data,
             timestamp=_utc_iso(),
         )
 

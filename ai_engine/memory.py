@@ -26,6 +26,8 @@ class AnonymousSession:
     messages: list[dict[str, str]] = field(default_factory=list)
     pending_desktop_task_id: str | None = None
     pending_approval_token: str | None = None
+    pending_handoff_draft_id: str | None = None
+    latest_safebridge_activity_id: str | None = None
     waiting_room_stage_index: int = 0
     turn_count: int = 0
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))

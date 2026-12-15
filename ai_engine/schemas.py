@@ -95,6 +95,7 @@ class RespondResponse(BaseModel):
     desktop_task: DesktopTaskSummary | None = None
     session_timer: dict[str, Any] | None = None
     safebridge: SafeBridgeReferralPayload | None = None
+    healthcare_data: dict[str, Any] | None = None
     gemini_used: bool = False
     model: str = "gemini-4-hydrogen"
     timestamp: str
@@ -145,6 +146,7 @@ class WaitMentoringResponse(BaseModel):
     bace_barriers: list[str] = Field(default_factory=list)
     doctor_prep_prompts: list[str] = Field(default_factory=list)
     safebridge: SafeBridgeReferralPayload
+    healthcare_data: dict[str, Any] | None = None
     timestamp: str
 
 

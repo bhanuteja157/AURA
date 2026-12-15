@@ -40,6 +40,11 @@ def bind_healthcare_referral(handler: Callable[[dict[str, Any]], dict[str, Any]]
     orchestrator.bind_healthcare_referral(handler)
 
 
+def bind_healthcare_bridge(bridge: dict[str, Any] | None) -> None:
+    """Called by root main.py to wire hospital discovery, appointments, check-ins, and handoff PDF."""
+    orchestrator.bind_healthcare_bridge(bridge)
+
+
 @router.get("/health")
 def ai_health() -> dict[str, Any]:
     """Report AI Engine readiness, supported languages, and Gemini configuration."""

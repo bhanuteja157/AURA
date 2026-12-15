@@ -133,6 +133,14 @@ def _integrate_optional_module(
             if callable(fn):
                 shutdown_hooks.append(fn)
 
+        for reg_name in (f"register_{package_name}_exception_handlers", "register_exception_handlers"):
+            reg_fn = getattr(mod, reg_name, None)
+            if callable(reg_fn):
+                try:
+                    reg_fn(application)
+                except Exception as exc:
+                    logger.warning("Exception handler registration failed for %s: %s", package_name, exc)
+
         router = getattr(mod, "router", None)
         if isinstance(router, APIRouter):
             route_paths = [getattr(r, "path", "") for r in router.routes]
@@ -389,6 +397,10 @@ def create_unified_app(
         hc_ref_fn = getattr(loaded_hc_mod, "handle_referral", None) or getattr(loaded_hc_mod, "safebridge_assess", None)
         if callable(ai_hc_binder) and callable(hc_ref_fn):
             ai_hc_binder(hc_ref_fn)
+        ai_bridge_binder = getattr(loaded_ai_mod, "bind_healthcare_bridge", None)
+        hc_bridge_getter = getattr(loaded_hc_mod, "get_ai_healthcare_bridge", None)
+        if callable(ai_bridge_binder) and callable(hc_bridge_getter):
+            ai_bridge_binder(hc_bridge_getter())
     startup_hooks.extend(ai_start)
     startup_hooks.extend(hc_start)
     shutdown_hooks.extend(ai_stop)

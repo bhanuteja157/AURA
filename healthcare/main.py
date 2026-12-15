@@ -11,7 +11,7 @@ from typing import Any
 from uuid import uuid4
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -111,6 +111,171 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+router = APIRouter()
+
+_desktop_engine: Any = None
+
+
+def bind_desktop_engine(engine: Any, _task_manager: Any = None) -> None:
+    """Attach in-process DesktopAutomationEngine for urgent SafeBridge interruptions."""
+    global _desktop_engine
+    _desktop_engine = engine
+
+
+def _notify_desktop_escalation(
+    session_id: str,
+    reason: str,
+    *,
+    severity: str = "urgent",
+) -> bool:
+    """Interrupt nonessential desktop tasks and pause timers on healthcare escalation."""
+    if _desktop_engine is None:
+        return False
+    try:
+        from desktop_agent.schemas import SafeBridgeEscalationRequest
+
+        res = _desktop_engine.trigger_urgent_escalation(
+            SafeBridgeEscalationRequest(
+                session_id=session_id,
+                source="healthcare",
+                severity="crisis" if severity == "crisis" else "urgent",
+                reason=reason[:380],
+                pause_timers=True,
+            )
+        )
+        return bool(res.escalation_active)
+    except Exception:
+        return False
+
+
+def handle_desktop_activity(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Receive sanitized PHI-free desktop activity inside unified server."""
+    return {
+        "received": True,
+        "mode": "internal_python",
+        "escalation_active": bool(snapshot.get("escalation_active")),
+    }
+
+
+def handle_referral(payload: dict[str, Any]) -> dict[str, Any]:
+    """Process an AI Engine referral or distress handoff directly in Python."""
+    session_id = str(payload.get("session_id") or "anon_referral")
+    reason = str(payload.get("reason") or "AI referral request")
+    severity_in = str(payload.get("severity") or "")
+    text_summary = reason
+    if payload.get("screening_summary"):
+        text_summary = f"{reason} (non-diagnostic summary shared with patient consent)"
+
+    triage = assess_urgency(
+        text=text_summary,
+        risk_score=0.8 if severity_in in ("crisis", "urgent") else 0.3,
+        language=str(payload.get("language") or "en"),
+        difficulty_trend="worsening" if severity_in in ("crisis", "urgent") else "stable",
+    )
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO safebridge_assessments (
+                assessment_id, session_id, text_summary, risk_score, language,
+                severity, escalate, urgency_basis_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                f"sba_{uuid4().hex[:10]}",
+                session_id,
+                text_summary[:500],
+                0.8 if severity_in in ("crisis", "urgent") else 0.3,
+                str(payload.get("language") or "en"),
+                triage.severity,
+                1 if triage.escalate else 0,
+                json.dumps(triage.urgency_basis),
+                _utc_now(),
+            ),
+        )
+        alternatives = recommend_affordable_alternatives(conn)
+        conn.commit()
+
+    if triage.escalate or severity_in in ("crisis", "urgent"):
+        _notify_desktop_escalation(
+            session_id,
+            f"Healthcare referral escalation: {reason}",
+            severity="crisis" if severity_in == "crisis" else "urgent",
+        )
+
+    return {
+        "referral_recorded": True,
+        "severity": triage.severity,
+        "escalate": triage.escalate,
+        "affordable_alternatives": [alt.model_dump() for alt in alternatives],
+        "helpline_resources": TELE_MANAS_RESOURCES,
+    }
+
+
+def get_ai_healthcare_bridge() -> dict[str, Any]:
+    """Expose in-process Python callables for AI Engine orchestration."""
+
+    def discover_providers(**filters: Any) -> dict[str, Any]:
+        resp = list_providers(
+            category=filters.get("category"),
+            max_fee=filters.get("max_fee"),
+            max_wait_days=filters.get("max_wait_days"),
+            city=filters.get("city"),
+            language=filters.get("language"),
+            mode=filters.get("mode"),
+            q=filters.get("q"),
+            accepting_only=bool(filters.get("accepting_only", True)),
+        )
+        return resp.model_dump()
+
+    def book_appointment(payload_dict: dict[str, Any]) -> dict[str, Any]:
+        req = AppointmentCreateRequest(**payload_dict)
+        return create_appointment(req).model_dump()
+
+    def list_session_appointments(session_id: str) -> dict[str, Any]:
+        return list_appointments(session_id=session_id, patient_id=None)
+
+    def get_next_activity(
+        session_id: str,
+        *,
+        current_day: int | None = None,
+        local_time: str | None = None,
+        is_session_resume: bool = False,
+    ) -> dict[str, Any]:
+        return get_next_safebridge_activity(
+            session_id=session_id,
+            current_day=current_day,
+            local_time=local_time,
+            is_session_resume=is_session_resume,
+        ).model_dump()
+
+    def update_activity(activity_id: str, state: str, **extra: Any) -> dict[str, Any]:
+        req = ActivityStateUpdateRequest(state=state, **extra)
+        return update_activity_state(activity_id, req).model_dump()
+
+    def submit_checkin(payload_dict: dict[str, Any]) -> dict[str, Any]:
+        req = CheckinRequest(**payload_dict)
+        return record_checkin(req).model_dump()
+
+    def create_preview(payload_dict: dict[str, Any]) -> dict[str, Any]:
+        req = HandoffPreviewRequest(**payload_dict)
+        return create_handoff_preview(req).model_dump()
+
+    def generate_handoff(payload_dict: dict[str, Any]) -> dict[str, Any]:
+        req = HandoffRequest(**payload_dict)
+        res = create_clinical_handoff(req, format="json")
+        return res.model_dump() if hasattr(res, "model_dump") else dict(res)
+
+    return {
+        "discover_providers": discover_providers,
+        "book_appointment": book_appointment,
+        "list_appointments": list_session_appointments,
+        "get_next_activity": get_next_activity,
+        "update_activity_state": update_activity,
+        "record_checkin": submit_checkin,
+        "create_handoff_preview": create_preview,
+        "create_clinical_handoff": generate_handoff,
+    }
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -137,15 +302,21 @@ class ApiError(HTTPException):
         self.details = details or {}
 
 
-@app.exception_handler(ApiError)
-async def api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
-    return _error_response(
-        status_code=exc.status_code,
-        code=exc.code,
-        message=exc.message,
-        request=request,
-        details=exc.details,
-    )
+def register_healthcare_exception_handlers(target_app: FastAPI) -> None:
+    """Register healthcare ApiError handler onto standalone or unified FastAPI app."""
+
+    @target_app.exception_handler(ApiError)
+    async def api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
+        return _error_response(
+            status_code=exc.status_code,
+            code=exc.code,
+            message=exc.message,
+            request=request,
+            details=exc.details,
+        )
+
+
+register_healthcare_exception_handlers(app)
 
 
 @app.exception_handler(HTTPException)
@@ -185,7 +356,21 @@ def health() -> HealthResponse:
     )
 
 
-@app.get("/api/providers", response_model=ProvidersResponse)
+@router.get("/api/healthcare/health", response_model=HealthResponse)
+def unified_healthcare_health() -> HealthResponse:
+    """Healthcare health check exposed under /api/healthcare/health on unified server."""
+    db_ok = check_db_health()
+    return HealthResponse(
+        status="ok" if db_ok else "degraded",
+        service=SERVICE_NAME,
+        version=SERVICE_VERSION,
+        host=HOST,
+        port=PORT,
+        timestamp=_utc_now(),
+    )
+
+
+@router.get("/api/providers", response_model=ProvidersResponse)
 def list_providers(
     category: str | None = Query(default=None),
     max_fee: int | None = Query(default=None, ge=0),
@@ -285,7 +470,7 @@ def _persist_safebridge_plan(
         )
 
 
-@app.post("/api/appointments", response_model=AppointmentResponse, status_code=201)
+@router.post("/api/appointments", response_model=AppointmentResponse, status_code=201)
 def create_appointment(payload: AppointmentCreateRequest) -> AppointmentResponse:
     """Create a clearly labelled simulated appointment with wait tracking & SafeBridge link."""
     with get_connection() as conn:
@@ -362,6 +547,12 @@ def create_appointment(payload: AppointmentCreateRequest) -> AppointmentResponse
         conn.commit()
 
     worsening = payload.difficulty_trend == "worsening"
+    if worsening:
+        _notify_desktop_escalation(
+            payload.session_id,
+            "Patient reported worsening difficulties during appointment scheduling",
+            severity="urgent",
+        )
     return AppointmentResponse(
         appointment_id=appointment_id,
         confirmation_code=confirmation_code,
@@ -383,7 +574,7 @@ def create_appointment(payload: AppointmentCreateRequest) -> AppointmentResponse
     )
 
 
-@app.get("/api/appointments")
+@router.get("/api/appointments")
 def list_appointments(
     session_id: str | None = Query(default=None),
     patient_id: str | None = Query(default=None),
@@ -425,7 +616,7 @@ def list_appointments(
     return {"count": len(results), "appointments": results}
 
 
-@app.patch("/api/appointments/{appointment_id}", response_model=AppointmentResponse)
+@router.patch("/api/appointments/{appointment_id}", response_model=AppointmentResponse)
 def update_appointment(
     appointment_id: str, payload: AppointmentUpdateRequest
 ) -> AppointmentResponse:
@@ -490,6 +681,13 @@ def update_appointment(
             else []
         )
 
+    if worsening:
+        _notify_desktop_escalation(
+            row["session_id"],
+            "Worsening symptom trend reported on appointment update",
+            severity="urgent",
+        )
+
     return AppointmentResponse(
         appointment_id=row["appointment_id"],
         confirmation_code=row["confirmation_code"],
@@ -511,8 +709,8 @@ def update_appointment(
     )
 
 
-@app.post("/safebridge/assess", response_model=SafeBridgeAssessResponse)
-@app.post("/api/safebridge/assess", response_model=SafeBridgeAssessResponse)
+@router.post("/safebridge/assess", response_model=SafeBridgeAssessResponse)
+@router.post("/api/safebridge/assess", response_model=SafeBridgeAssessResponse)
 def safebridge_assess(payload: SafeBridgeAssessRequest) -> SafeBridgeAssessResponse:
     """Multi-factor SafeBridge urgency assessment (AI score is never used alone)."""
     result = assess_urgency(
@@ -543,10 +741,16 @@ def safebridge_assess(payload: SafeBridgeAssessRequest) -> SafeBridgeAssessRespo
             ),
         )
         conn.commit()
+    if result.escalate:
+        _notify_desktop_escalation(
+            payload.session_id,
+            f"SafeBridge assessment triggered escalation ({result.severity})",
+            severity="crisis" if result.severity in ("critical", "high") else "urgent",
+        )
     return result
 
 
-@app.post("/api/safebridge/plan", response_model=SafeBridgePlanResponse, status_code=201)
+@router.post("/api/safebridge/plan", response_model=SafeBridgePlanResponse, status_code=201)
 def create_safebridge_plan(payload: SafeBridgePlanRequest) -> SafeBridgePlanResponse:
     """Create an adaptive SafeBridge plan for any waiting period (3, 10, 20, or N days)."""
     with get_connection() as conn:
@@ -586,7 +790,7 @@ def create_safebridge_plan(payload: SafeBridgePlanRequest) -> SafeBridgePlanResp
     return plan
 
 
-@app.post("/api/safebridge/plan/{plan_id}/adapt", response_model=SafeBridgePlanResponse)
+@router.post("/api/safebridge/plan/{plan_id}/adapt", response_model=SafeBridgePlanResponse)
 def adapt_safebridge_plan(
     plan_id: str, payload: SafeBridgeAdaptRequest
 ) -> SafeBridgePlanResponse:
@@ -622,7 +826,7 @@ def adapt_safebridge_plan(
     return plan
 
 
-@app.get("/api/safebridge/plan/{plan_id}", response_model=SafeBridgePlanResponse)
+@router.get("/api/safebridge/plan/{plan_id}", response_model=SafeBridgePlanResponse)
 def get_safebridge_plan(plan_id: str) -> SafeBridgePlanResponse:
     """Retrieve a stored SafeBridge adaptive support plan by ID with latest task states."""
     with get_connection() as conn:
@@ -645,11 +849,11 @@ def get_safebridge_plan(plan_id: str) -> SafeBridgePlanResponse:
     return plan
 
 
-@app.patch(
+@router.patch(
     "/api/safebridge/activities/{activity_id}/state",
     response_model=ActivityStateResponse,
 )
-@app.post(
+@router.post(
     "/api/safebridge/activities/{activity_id}/state",
     response_model=ActivityStateResponse,
 )
@@ -708,7 +912,7 @@ def update_activity_state(
     )
 
 
-@app.get("/api/safebridge/next", response_model=NextActivityResponse)
+@router.get("/api/safebridge/next", response_model=NextActivityResponse)
 def get_next_safebridge_activity(
     session_id: str = Query(..., min_length=1),
     current_day: int | None = Query(default=None, ge=1, le=90),
@@ -909,8 +1113,8 @@ def get_next_safebridge_activity(
     )
 
 
-@app.post("/healthcare/checkin", response_model=CheckinResponse, status_code=201)
-@app.post("/api/checkins", response_model=CheckinResponse, status_code=201)
+@router.post("/healthcare/checkin", response_model=CheckinResponse, status_code=201)
+@router.post("/api/checkins", response_model=CheckinResponse, status_code=201)
 def record_checkin(payload: CheckinRequest) -> CheckinResponse:
     """Store daily wellbeing check-in, adapt SafeBridge plan, and reassess care if worsening."""
     checkin_id = f"chk_{uuid4().hex[:10]}"
@@ -1011,6 +1215,13 @@ def record_checkin(payload: CheckinRequest) -> CheckinResponse:
         ),
     }
 
+    if needs_support:
+        _notify_desktop_escalation(
+            payload.session_id,
+            "Daily wellbeing check-in indicated urgent support need or worsening trend",
+            severity="crisis" if triage.escalate and triage.severity == "critical" else "urgent",
+        )
+
     return CheckinResponse(
         checkin_id=checkin_id,
         session_id=payload.session_id,
@@ -1026,8 +1237,8 @@ def record_checkin(payload: CheckinRequest) -> CheckinResponse:
     )
 
 
-@app.get("/healthcare/checkins")
-@app.get("/api/checkins")
+@router.get("/healthcare/checkins")
+@router.get("/api/checkins")
 def list_checkins(session_id: str = Query(..., min_length=1)) -> dict[str, Any]:
     """List local wellbeing check-ins for a session."""
     with get_connection() as conn:
@@ -1038,7 +1249,7 @@ def list_checkins(session_id: str = Query(..., min_length=1)) -> dict[str, Any]:
     return {"count": len(rows), "checkins": [dict(r) for r in rows]}
 
 
-@app.get("/api/escalation/resources")
+@router.get("/api/escalation/resources")
 def get_escalation_resources() -> dict[str, Any]:
     """Return verified immediate human-support escalation pathways (Tele-MANAS 14416, 112)."""
     return {
@@ -1107,7 +1318,7 @@ def _aggregate_handoff_context(conn: Any, session_id: str) -> dict[str, Any]:
     }
 
 
-@app.post("/api/handoff/preview", response_model=HandoffDraftResponse, status_code=201)
+@router.post("/api/handoff/preview", response_model=HandoffDraftResponse, status_code=201)
 def create_handoff_preview(payload: HandoffPreviewRequest) -> HandoffDraftResponse:
     """Create an editable handoff preview draft for patient review before PDF generation."""
     now = _utc_now()
@@ -1163,7 +1374,7 @@ def create_handoff_preview(payload: HandoffPreviewRequest) -> HandoffDraftRespon
     return draft
 
 
-@app.patch("/api/handoff/preview/{draft_id}", response_model=HandoffDraftResponse)
+@router.patch("/api/handoff/preview/{draft_id}", response_model=HandoffDraftResponse)
 def update_handoff_preview(
     draft_id: str,
     payload: HandoffDraftUpdateRequest,
@@ -1227,7 +1438,7 @@ def update_handoff_preview(
     return draft
 
 
-@app.post("/api/handoff", response_model=HandoffResponse, status_code=201)
+@router.post("/api/handoff", response_model=HandoffResponse, status_code=201)
 def create_clinical_handoff(
     payload: HandoffRequest,
     format: str = Query(default="json", pattern="^(json|pdf)$"),
@@ -1362,7 +1573,7 @@ def create_clinical_handoff(
     )
 
 
-@app.get("/api/handoff/{handoff_id}/pdf")
+@router.get("/api/handoff/{handoff_id}/pdf")
 def download_handoff_pdf(
     handoff_id: str,
     request: Request,
@@ -1405,6 +1616,9 @@ def download_handoff_pdf(
         media_type="application/pdf",
         filename=pdf_path.name,
     )
+
+
+app.include_router(router)
 
 
 if __name__ == "__main__":

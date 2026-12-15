@@ -11,3 +11,4 @@ python-docx
 httpx
 google-genai
 python-dotenv
+reportlab

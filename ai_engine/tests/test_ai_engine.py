@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from ai_engine import main as ai_engine_main
 from ai_engine.gemini_client import GeminiClient
 from ai_engine.main import orchestrator
 from ai_engine.memory import AnonymousSessionMemory
@@ -71,12 +72,15 @@ def _build_unified_with_ai(
     orchestrator.memory = AnonymousSessionMemory()
     orchestrator.gemini = gemini_client or GeminiClient(api_key="")
     orchestrator.healthcare_referral_handler = None
+    orchestrator.healthcare_bridge = None
 
     app = create_unified_app(
         settings=settings,
         clock=clk,
         sound_player=lambda: chimes.append(1),
         enable_session_monitor=False,
+        root_dir=root,
+        ai_engine_module=ai_engine_main,
         healthcare_module=healthcare_module,
     )
     return TestClient(app), clk, chimes, approved_dir
