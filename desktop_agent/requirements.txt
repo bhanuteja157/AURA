@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+pydantic
+pyautogui
+pywinauto
+psutil
+pytest
