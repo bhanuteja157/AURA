@@ -121,6 +121,7 @@ class ConversationalTaskManager:
         self._lock = threading.Lock()
         self._tasks: dict[str, ConversationalTaskRecord] = {}
         self._order: list[str] = []
+        self._by_idempotency_key: dict[str, str] = {}
 
     def _to_response(self, rec: ConversationalTaskRecord, *, include_token: bool = True) -> TaskDetailResponse:
         total = len(rec.all_actions)
@@ -135,6 +136,7 @@ class ConversationalTaskManager:
         return TaskDetailResponse(
             task_id=rec.task_id,
             proposal_id=rec.proposal_id,
+            approval_id=rec.proposal_id,
             approval_token=rec.approval_token if include_token else None,
             session_id=rec.session_id,
             source=rec.source,
@@ -165,6 +167,29 @@ class ConversationalTaskManager:
         actions, steps, risk_level, human_summary = validate_and_summarize_proposal(
             propose_req, self._engine.settings
         )
+        if not self._engine.safebridge.allows_during_escalation(actions):
+            raise SafetyPolicyError(
+                "Urgent human-care escalation is active. Nonessential desktop tasks are blocked until escalation is resolved.",
+                code="ESCALATION_ACTIVE",
+                status_code=409,
+            )
+
+        clean_idem = request.idempotency_key.strip() if request.idempotency_key else None
+        if clean_idem:
+            with self._lock:
+                existing_tid = self._by_idempotency_key.get(clean_idem)
+                if existing_tid and existing_tid in self._tasks:
+                    existing_rec = self._tasks[existing_tid]
+                    if existing_rec.state in (TaskState.PROPOSED, TaskState.APPROVED, TaskState.PAUSED):
+                        return self._to_response(existing_rec)
+                    if existing_rec.state in (TaskState.RUNNING, TaskState.COMPLETED):
+                        raise SafetyPolicyError(
+                            f"Task with idempotency_key '{clean_idem}' was already executed (duplicate prevented).",
+                            code="DUPLICATE_EXECUTION_PREVENTED",
+                            status_code=409,
+                            details={"task_id": existing_rec.task_id},
+                        )
+
         stored = self._engine.proposals.create(
             session_id=propose_req.session_id,
             source=propose_req.source,
@@ -172,6 +197,7 @@ class ConversationalTaskManager:
             steps=steps,
             risk_level=risk_level,
             human_summary=human_summary,
+            idempotency_key=clean_idem,
         )
 
         now_iso = format_utc(stored.created_at)
@@ -204,6 +230,8 @@ class ConversationalTaskManager:
         with self._lock:
             self._tasks[rec.task_id] = rec
             self._order.insert(0, rec.task_id)
+            if clean_idem:
+                self._by_idempotency_key[clean_idem] = rec.task_id
 
         self._engine.event_bus.emit(
             event_type="task_proposed",
@@ -268,6 +296,12 @@ class ConversationalTaskManager:
         new_actions, _, _, new_summary = validate_and_summarize_proposal(
             temp_req, self._engine.settings
         )
+        if not self._engine.safebridge.allows_during_escalation(new_actions):
+            raise SafetyPolicyError(
+                "Urgent human-care escalation is active. Cannot append nonessential steps until resolved.",
+                code="ESCALATION_ACTIVE",
+                status_code=409,
+            )
 
         # Validate combined sequence length & rebuild step numbering cleanly.
         combined_actions = [*existing_actions, *new_actions]
@@ -493,7 +527,17 @@ class ConversationalTaskManager:
                     code="INVALID_APPROVAL_TOKEN",
                     status_code=400,
                 )
-            self._engine.proposals.claim_for_decision(approval_token=token, approved=True)
+            if not self._engine.safebridge.allows_during_escalation(rec.all_actions[rec.next_step_index :]):
+                raise SafetyPolicyError(
+                    "Urgent human-care escalation is active. Nonessential task execution is blocked until resolved.",
+                    code="ESCALATION_ACTIVE",
+                    status_code=409,
+                )
+            self._engine.proposals.claim_for_decision(
+                approval_token=token,
+                approved=True,
+                approval_id=request.approval_id,
+            )
             with self._lock:
                 rec.state = TaskState.APPROVED
                 rec.approval_token = None
@@ -512,18 +556,27 @@ class ConversationalTaskManager:
             return self._execute_from_current_index(rec)
 
         if action == "resume":
-            if current_state != TaskState.PAUSED:
-                raise SafetyPolicyError(
-                    f"Only paused tasks can be resumed (current state: '{current_state.value}').",
-                    code="INVALID_TASK_STATE",
-                    status_code=409,
-                )
-            if rec.requires_approval:
-                raise SafetyPolicyError(
-                    "Newly appended steps require explicit approval before resuming.",
-                    code="APPROVAL_REQUIRED",
-                    status_code=403,
-                )
+            with self._lock:
+                if rec.state != TaskState.PAUSED:
+                    raise SafetyPolicyError(
+                        f"Only paused tasks can be resumed (current state: '{rec.state.value}').",
+                        code="INVALID_TASK_STATE",
+                        status_code=409,
+                    )
+                if rec.requires_approval:
+                    raise SafetyPolicyError(
+                        "Newly appended steps require explicit approval before resuming.",
+                        code="APPROVAL_REQUIRED",
+                        status_code=403,
+                    )
+                if not self._engine.safebridge.allows_during_escalation(rec.all_actions[rec.next_step_index :]):
+                    raise SafetyPolicyError(
+                        "Urgent human-care escalation is active. Nonessential task execution is blocked until resolved.",
+                        code="ESCALATION_ACTIVE",
+                        status_code=409,
+                    )
+                rec.state = TaskState.RUNNING
+                rec.updated_at = format_utc(utc_now())
             return self._execute_from_current_index(rec)
 
         raise SafetyPolicyError(

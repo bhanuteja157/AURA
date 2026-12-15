@@ -355,6 +355,35 @@ class SessionManager:
         )
         return self.get_status()
 
+    def pause_for_escalation(self, reason: str) -> bool:
+        """Freeze active focus or break timers during an urgent SafeBridge escalation."""
+        now = self._clock()
+        paused = False
+        with self._lock:
+            session_id = self._session_id
+            if self._state == "active" and self._active_started_mono is not None:
+                self._accumulated_active_seconds += max(0.0, now - self._active_started_mono)
+                self._active_started_mono = None
+                self._paused_from_state = "active"
+                self._state = "paused"
+                paused = True
+            elif self._state == "on_break" and self._break_started_mono is not None:
+                self._break_remaining_seconds = self._current_break_remaining_unlocked(now)
+                self._break_started_mono = None
+                self._paused_from_state = "on_break"
+                self._state = "break_paused"
+                paused = True
+
+        if paused:
+            self._event_bus.emit(
+                event_type="session_paused_for_escalation",
+                category="session_timer",
+                message=f"Paused active timers due to urgent support escalation: {reason}",
+                voice_text="I paused your study timers so we can focus on your wellbeing first.",
+                session_id=session_id,
+            )
+        return paused
+
     def get_status(self) -> SessionStatusResponse:
         """Return live session duration, timer countdown, and anti-spam reminder status."""
         self.tick()

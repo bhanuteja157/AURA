@@ -122,6 +122,11 @@ class ProposeRequest(BaseModel):
         default=True,
         description="Preserved compatibility flag; sensitive and state-changing actions always require explicit approval.",
     )
+    idempotency_key: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional client deduplication key to prevent duplicate proposals or executions on retry.",
+    )
 
     @model_validator(mode="after")
     def validate_actions_present(self) -> ProposeRequest:
@@ -168,6 +173,7 @@ class ProposeResponse(BaseModel):
     """Response containing a single-use 120-second approval token and readable plan."""
 
     proposal_id: str
+    approval_id: str
     approval_token: str
     session_id: str
     source: str
@@ -185,9 +191,10 @@ class ProposeResponse(BaseModel):
 class ConfirmRequest(BaseModel):
     """Patient/user approval or denial decision for a proposed action plan."""
 
-    approval_token: str = Field(min_length=8, max_length=256)
+    approval_token: str | None = Field(default=None, min_length=8, max_length=256)
+    approval_id: str | None = Field(default=None, max_length=128)
     approved: bool
-    proposal_id: str | None = None
+    proposal_id: str | None = Field(default=None, max_length=128)
     reason: str | None = Field(default=None, max_length=300)
 
 
@@ -389,6 +396,7 @@ class TaskProposeRequest(BaseModel):
     target: str | None = None
     params: dict[str, Any] = Field(default_factory=dict)
     delay_seconds: float = Field(default=0.0, ge=0.0, le=10.0)
+    idempotency_key: str | None = Field(default=None, max_length=128)
 
     def to_propose_request(self) -> ProposeRequest:
         """Convert into validated ProposeRequest."""
@@ -403,6 +411,7 @@ class TaskProposeRequest(BaseModel):
             params=self.params,
             delay_seconds=self.delay_seconds,
             requires_confirmation=True,
+            idempotency_key=self.idempotency_key,
         )
 
 
@@ -412,6 +421,7 @@ class TaskRespondRequest(BaseModel):
     decision: Literal["approve", "decline", "pause", "resume", "cancel"] | None = None
     utterance: str | None = Field(default=None, max_length=300)
     approval_token: str | None = Field(default=None, max_length=256)
+    approval_id: str | None = Field(default=None, max_length=128)
     reason: str | None = Field(default=None, max_length=300)
 
 
@@ -437,6 +447,7 @@ class TaskDetailResponse(BaseModel):
 
     task_id: str
     proposal_id: str
+    approval_id: str
     approval_token: str | None = None
     session_id: str
     source: str
@@ -463,6 +474,118 @@ class TaskListResponse(BaseModel):
     tasks: list[TaskDetailResponse] = Field(default_factory=list)
 
 
+class ToolDefinitionItem(BaseModel):
+    """Structured tool schema ready for AI Engine tool calling (port 8002)."""
+
+    name: str
+    action_type: ActionType
+    category: str
+    risk_level: RiskLevel
+    requires_approval: bool = True
+    description: str
+    parameters: dict[str, Any]
+
+
+class ToolsSchemaResponse(BaseModel):
+    """Response for GET /api/desktop/tools."""
+
+    service: str
+    version: str
+    base_url: str
+    ai_engine_url: str
+    healthcare_url: str
+    tools: list[ToolDefinitionItem]
+
+
+class AppointmentReminderRequest(BaseModel):
+    """Healthcare/SafeBridge appointment reminder notification (PHI-free)."""
+
+    session_id: str = Field(default="default-session", min_length=1, max_length=128)
+    source: Literal["healthcare", "safebridge", "ai_engine", "frontend"] = "healthcare"
+    title: str = Field(min_length=1, max_length=200)
+    appointment_time: str = Field(min_length=1, max_length=100)
+    minutes_until: int | None = Field(default=None, ge=0, le=10080)
+    provider_label: str | None = Field(default=None, max_length=120)
+    audible: bool = True
+
+
+class AppointmentReminderResponse(BaseModel):
+    """Response after queuing/surfacing an appointment reminder."""
+
+    reminder_id: str
+    title: str
+    appointment_time: str
+    minutes_until: int | None = None
+    provider_label: str | None = None
+    audible_played: bool
+    voice_prompt: str
+    display_text: str
+    timestamp: str
+
+
+class SafeBridgeEscalationRequest(BaseModel):
+    """Urgent human-care escalation interrupting nonessential desktop automation."""
+
+    session_id: str = Field(default="default-session", min_length=1, max_length=128)
+    source: Literal["safebridge", "healthcare", "ai_engine", "frontend"] = "safebridge"
+    severity: Literal["urgent", "crisis"] = "urgent"
+    reason: str = Field(min_length=1, max_length=400)
+    helpline_info: str = Field(
+        default="If you need immediate support, reach out to a trusted person or call 988 (US) / 14416 (Tele-MANAS India).",
+        max_length=400,
+    )
+    pause_timers: bool = True
+    minimize_distractions: bool = False
+
+
+class SafeBridgeEscalationResponse(BaseModel):
+    """Response confirming nonessential desktop tasks were interrupted for human-care escalation."""
+
+    status: Literal["escalated"] = "escalated"
+    escalation_active: bool = True
+    severity: str
+    reason: str
+    interrupted_task_id: str | None = None
+    cancelled_pending_proposals: int
+    timers_paused: bool
+    helpline_info: str
+    voice_prompt: str
+    display_text: str
+    timestamp: str
+
+
+class SafeBridgeResolveRequest(BaseModel):
+    """Explicitly clear active SafeBridge escalation lock once safe to resume normal tasks."""
+
+    session_id: str = Field(default="default-session", min_length=1, max_length=128)
+    resolved_by: Literal["user", "safebridge", "healthcare", "ai_engine"] = "user"
+    note: str | None = Field(default=None, max_length=300)
+
+
+class SafeBridgeResolveResponse(BaseModel):
+    """Confirmation that normal desktop automation is unlocked."""
+
+    escalation_active: bool = False
+    message: str
+    voice_prompt: str
+    timestamp: str
+
+
+class SafeBridgeActivityResponse(BaseModel):
+    """PHI-free desktop wellness/activity summary for Tarun's healthcare backend (port 8003)."""
+
+    service: str
+    phi_included: Literal[False] = False
+    escalation_active: bool
+    escalation_reason: str | None = None
+    session: dict[str, Any]
+    calm_workspace: dict[str, Any]
+    night_winddown: dict[str, Any]
+    active_reminders: list[dict[str, Any]] = Field(default_factory=list)
+    recent_task_outcomes: list[dict[str, Any]] = Field(default_factory=list)
+    timestamp: str
+
+
 class DesktopStatusResponse(BaseModel):
     """Response for GET /api/desktop/status (backward compatible, additively extended)."""
 
@@ -481,6 +604,9 @@ class DesktopStatusResponse(BaseModel):
     active_conversational_task: dict[str, Any] | None = None
     calm_workspace: dict[str, Any] | None = None
     night_winddown: dict[str, Any] | None = None
+    escalation_active: bool = False
+    escalation_reason: str | None = None
+    active_reminders_count: int = 0
     recent_events: list[EventRecord] = Field(default_factory=list)
     timestamp: str
 

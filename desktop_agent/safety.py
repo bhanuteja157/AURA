@@ -647,7 +647,7 @@ class StoredProposal:
 
 
 class ProposalStore:
-    """Thread-safe store for single-use 120-second approval tokens."""
+    """Thread-safe store for single-use 120-second approval tokens with idempotency support."""
 
     def __init__(
         self,
@@ -659,6 +659,7 @@ class ProposalStore:
         self._lock = threading.Lock()
         self._by_token: dict[str, StoredProposal] = {}
         self._by_id: dict[str, StoredProposal] = {}
+        self._by_idempotency_key: dict[str, StoredProposal] = {}
 
     def create(
         self,
@@ -669,28 +670,45 @@ class ProposalStore:
         steps: list[ProposedStepSummary],
         risk_level: RiskLevel,
         human_summary: str,
+        idempotency_key: str | None = None,
     ) -> StoredProposal:
         """Create and store a new single-use proposal with 120s expiration."""
         now_utc = utc_now()
         now_mono = self._clock()
-        proposal = StoredProposal(
-            proposal_id=f"prop_{secrets.token_hex(8)}",
-            approval_token=f"aura_tok_{secrets.token_urlsafe(24)}",
-            session_id=session_id,
-            source=source,
-            actions=actions,
-            steps=steps,
-            risk_level=risk_level,
-            human_summary=human_summary,
-            created_at=now_utc,
-            expires_at=now_utc + timedelta(seconds=self._ttl_seconds),
-            created_mono=now_mono,
-            expires_mono=now_mono + self._ttl_seconds,
-        )
+        clean_idem = idempotency_key.strip() if idempotency_key else None
+
         with self._lock:
             self._prune_expired_unlocked(now_mono)
+            if clean_idem and clean_idem in self._by_idempotency_key:
+                existing = self._by_idempotency_key[clean_idem]
+                if not existing.used and existing.status == "pending_approval":
+                    return existing
+                if existing.status == "consumed":
+                    raise SafetyPolicyError(
+                        f"Request with idempotency_key '{clean_idem}' was already executed (duplicate prevented).",
+                        code="DUPLICATE_EXECUTION_PREVENTED",
+                        status_code=409,
+                        details={"proposal_id": existing.proposal_id},
+                    )
+
+            proposal = StoredProposal(
+                proposal_id=f"prop_{secrets.token_hex(8)}",
+                approval_token=f"aura_tok_{secrets.token_urlsafe(24)}",
+                session_id=session_id,
+                source=source,
+                actions=actions,
+                steps=steps,
+                risk_level=risk_level,
+                human_summary=human_summary,
+                created_at=now_utc,
+                expires_at=now_utc + timedelta(seconds=self._ttl_seconds),
+                created_mono=now_mono,
+                expires_mono=now_mono + self._ttl_seconds,
+            )
             self._by_token[proposal.approval_token] = proposal
             self._by_id[proposal.proposal_id] = proposal
+            if clean_idem:
+                self._by_idempotency_key[clean_idem] = proposal
         return proposal
 
     def _prune_expired_unlocked(self, now_mono: float) -> None:
@@ -703,11 +721,26 @@ class ProposalStore:
     def claim_for_decision(
         self,
         *,
-        approval_token: str,
+        approval_token: str | None,
         approved: bool,
         proposal_id: str | None = None,
+        approval_id: str | None = None,
     ) -> StoredProposal:
         """Atomically validate and consume a single-use approval token."""
+        if proposal_id and approval_id and proposal_id != approval_id:
+            raise SafetyPolicyError(
+                "Provided proposal_id and approval_id do not match.",
+                code="PROPOSAL_MISMATCH",
+                status_code=400,
+            )
+        if not approval_token:
+            raise SafetyPolicyError(
+                "Single-use 'approval_token' is required for explicit confirmation.",
+                code="MISSING_APPROVAL_TOKEN",
+                status_code=400,
+            )
+
+        expected_id = proposal_id or approval_id
         now_mono = self._clock()
         with self._lock:
             proposal = self._by_token.get(approval_token)
@@ -718,9 +751,9 @@ class ProposalStore:
                     status_code=404,
                 )
 
-            if proposal_id and proposal.proposal_id != proposal_id:
+            if expected_id and proposal.proposal_id != expected_id:
                 raise SafetyPolicyError(
-                    "Approval token does not match the specified proposal_id.",
+                    "Approval token does not match the specified proposal_id / approval_id.",
                     code="PROPOSAL_MISMATCH",
                     status_code=400,
                 )
@@ -734,7 +767,7 @@ class ProposalStore:
 
             if proposal.status == "cancelled":
                 raise SafetyPolicyError(
-                    "Proposal was cancelled by a stop request.",
+                    "Proposal was cancelled by a stop or escalation request.",
                     code="PROPOSAL_CANCELLED",
                     status_code=409,
                 )

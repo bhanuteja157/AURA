@@ -78,6 +78,8 @@ All non-2xx API responses across services should follow:
 
 ### 5.1 Desktop Agent (`http://127.0.0.1:8001` — Bhanu)
 
+> Full integration schemas, AI Engine tool definitions, SafeBridge escalation contracts, and Frontend JavaScript examples are documented in [contracts/desktop-integration.md](desktop-integration.md).
+
 All endpoints below are implemented on `127.0.0.1:8001` with CORS restricted to `http://localhost:5173` and `http://127.0.0.1:5173`.
 
 - `GET /health` — Service health verification (**implemented**; schema in Section 3).

@@ -7,6 +7,8 @@ import time
 from collections import deque
 from typing import Any, Callable
 
+import httpx
+
 from desktop_agent.app_control import AppController
 from desktop_agent.calm_workspace import CalmWorkspaceManager
 from desktop_agent.cognitive import CognitiveOffloader
@@ -21,6 +23,7 @@ from desktop_agent.config import (
     DesktopAgentSettings,
 )
 from desktop_agent.events import EventBus
+from desktop_agent.integrations import SafeBridgeBridge, build_ai_tool_definitions
 from desktop_agent.intelligence import DesktopIntelligence
 from desktop_agent.night_winddown import BrightnessBackend, NightWindDownManager
 from desktop_agent.safety import (
@@ -42,8 +45,12 @@ from desktop_agent.schemas import (
     ProposeRequest,
     ProposeResponse,
     RiskLevel,
+    SafeBridgeActivityResponse,
+    SafeBridgeEscalationRequest,
+    SafeBridgeEscalationResponse,
     StepExecutionResult,
     StopResponse,
+    ToolsSchemaResponse,
 )
 from desktop_agent.session_manager import SessionManager, play_gentle_chime
 
@@ -227,6 +234,7 @@ class DesktopAutomationEngine:
         local_now_fn: Callable[[], Any] | None = None,
         sound_player: Callable[[], None] = play_gentle_chime,
         enable_session_monitor: bool = True,
+        healthcare_transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.settings = settings
         self.event_bus = EventBus()
@@ -246,6 +254,12 @@ class DesktopAutomationEngine:
             clock=clock,
             sound_player=sound_player,
             enable_background_monitor=enable_session_monitor,
+        )
+        self.safebridge = SafeBridgeBridge(
+            settings,
+            self.event_bus,
+            sound_player=sound_player,
+            healthcare_transport=healthcare_transport,
         )
 
         self._state_lock = threading.Lock()
@@ -276,11 +290,21 @@ class DesktopAutomationEngine:
             actions=list(ACTION_CATALOG),
         )
 
+    def get_ai_tools_schema(self) -> ToolsSchemaResponse:
+        """Return structured JSON Schema tool definitions for AI Engine (port 8002)."""
+        return build_ai_tool_definitions(self.settings, ACTION_CATALOG)
+
     def propose(self, request: ProposeRequest) -> ProposeResponse:
         """Validate action(s) and return a single-use 120s approval token."""
         actions, steps, risk_level, human_summary = validate_and_summarize_proposal(
             request, self.settings
         )
+        if not self.safebridge.allows_during_escalation(actions):
+            raise SafetyPolicyError(
+                "Urgent human-care escalation is active. Nonessential desktop activities are paused until escalation is resolved.",
+                code="ESCALATION_ACTIVE",
+                status_code=409,
+            )
         stored = self.proposals.create(
             session_id=request.session_id,
             source=request.source,
@@ -288,10 +312,12 @@ class DesktopAutomationEngine:
             steps=steps,
             risk_level=risk_level,
             human_summary=human_summary,
+            idempotency_key=request.idempotency_key,
         )
         voice_prompt = f"I can do that for you: {human_summary}. Would you like me to proceed?"
         return ProposeResponse(
             proposal_id=stored.proposal_id,
+            approval_id=stored.proposal_id,
             approval_token=stored.approval_token,
             session_id=stored.session_id,
             source=stored.source,
@@ -449,11 +475,12 @@ class DesktopAutomationEngine:
                 approval_token=request.approval_token,
                 approved=request.approved,
                 proposal_id=request.proposal_id,
+                approval_id=request.approval_id,
             )
         except SafetyPolicyError as exc:
             if exc.code == "APPROVAL_TOKEN_EXPIRED":
                 self.record_history(
-                    proposal_id=request.proposal_id or "expired",
+                    proposal_id=request.proposal_id or request.approval_id or "expired",
                     session_id="unknown",
                     source="system",
                     status="expired",
@@ -655,6 +682,7 @@ class DesktopAutomationEngine:
         active_conv_task = (
             self.task_manager.active_summary() if self.task_manager is not None else None
         )
+        esc_active, esc_reason = self.safebridge.is_escalation_active()
 
         return DesktopStatusResponse(
             status=state,  # type: ignore[arg-type]
@@ -672,6 +700,38 @@ class DesktopAutomationEngine:
             active_conversational_task=active_conv_task,
             calm_workspace=self.calm_workspace.state_summary(),
             night_winddown=self.night_winddown.state_summary(),
+            escalation_active=esc_active,
+            escalation_reason=esc_reason,
+            active_reminders_count=self.safebridge.reminders_count(),
             recent_events=self.event_bus.recent(limit=20),
             timestamp=format_utc(utc_now()),
+        )
+
+    def trigger_urgent_escalation(
+        self, request: SafeBridgeEscalationRequest
+    ) -> SafeBridgeEscalationResponse:
+        """Interrupt nonessential desktop activities and pause timers for urgent human-care escalation."""
+        stop_result = self.stop()
+        timers_paused = False
+        if request.pause_timers:
+            timers_paused = self.session_manager.pause_for_escalation(request.reason)
+        if request.minimize_distractions:
+            self.calm_workspace.minimize_approved()
+
+        return self.safebridge.mark_escalated(
+            request,
+            interrupted_task_id=stop_result.active_task_id,
+            cancelled_pending_proposals=stop_result.cancelled_pending_proposals,
+            timers_paused=timers_paused,
+        )
+
+    def get_safebridge_activity(self) -> SafeBridgeActivityResponse:
+        """Build sanitized PHI-free activity snapshot for Tarun's Healthcare/SafeBridge service."""
+        with self._state_lock:
+            history_snapshot = list(self._history)
+        return self.safebridge.build_activity_snapshot(
+            session_summary=self.session_manager.compact_summary(),
+            calm_summary=self.calm_workspace.state_summary(),
+            winddown_summary=self.night_winddown.state_summary(),
+            recent_history=history_snapshot,
         )

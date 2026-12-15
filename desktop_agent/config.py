@@ -14,6 +14,14 @@ DEFAULT_PORT = 8001
 AI_ENGINE_PORT = 8002
 HEALTHCARE_PORT = 8003
 FRONTEND_PORT = 5173
+DEFAULT_AI_ENGINE_URL = "http://127.0.0.1:8002"
+DEFAULT_HEALTHCARE_URL = "http://127.0.0.1:8003"
+
+SAFEBRIDGE_HELPLINE_DOMAINS: tuple[str, ...] = (
+    "988lifeline.org",
+    "nimhans.ac.in",
+    "who.int",
+)
 
 DEFAULT_ALLOWED_ORIGINS = (
     "http://localhost:5173",
@@ -223,6 +231,8 @@ class DesktopAgentSettings:
     approved_dirs: list[Path]
     workspace_dir: Path
     screenshots_dir: Path
+    ai_engine_url: str = DEFAULT_AI_ENGINE_URL
+    healthcare_url: str = DEFAULT_HEALTHCARE_URL
 
 
 def get_host() -> str:
@@ -340,4 +350,6 @@ def load_settings() -> DesktopAgentSettings:
         approved_dirs=get_default_approved_dirs(),
         workspace_dir=get_default_workspace_dir(),
         screenshots_dir=SCREENSHOTS_DIR.resolve(),
+        ai_engine_url=os.getenv("AI_ENGINE_URL", DEFAULT_AI_ENGINE_URL).strip() or DEFAULT_AI_ENGINE_URL,
+        healthcare_url=os.getenv("HEALTHCARE_URL", DEFAULT_HEALTHCARE_URL).strip() or DEFAULT_HEALTHCARE_URL,
     )

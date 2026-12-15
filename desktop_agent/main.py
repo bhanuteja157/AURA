@@ -11,6 +11,7 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Callable
 
+import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -33,6 +34,8 @@ from desktop_agent.night_winddown import BrightnessBackend
 from desktop_agent.safety import SafetyPolicyError, format_utc, utc_now
 from desktop_agent.schemas import (
     ActionsCatalogResponse,
+    AppointmentReminderRequest,
+    AppointmentReminderResponse,
     CalmAnalyzeResponse,
     ConfirmRequest,
     ConfirmResponse,
@@ -41,6 +44,11 @@ from desktop_agent.schemas import (
     HealthResponse,
     ProposeRequest,
     ProposeResponse,
+    SafeBridgeActivityResponse,
+    SafeBridgeEscalationRequest,
+    SafeBridgeEscalationResponse,
+    SafeBridgeResolveRequest,
+    SafeBridgeResolveResponse,
     SessionRespondRequest,
     SessionStartRequest,
     SessionStatusResponse,
@@ -51,6 +59,7 @@ from desktop_agent.schemas import (
     TaskListResponse,
     TaskProposeRequest,
     TaskRespondRequest,
+    ToolsSchemaResponse,
     WindDownCheckResponse,
 )
 from desktop_agent.session_manager import play_gentle_chime
@@ -91,6 +100,7 @@ def create_app(
     local_now_fn: Callable[[], Any] | None = None,
     sound_player: Callable[[], None] = play_gentle_chime,
     enable_session_monitor: bool = True,
+    healthcare_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
     """Create and configure the Desktop Agent FastAPI application."""
     runtime_settings = settings or load_settings()
@@ -101,6 +111,7 @@ def create_app(
         local_now_fn=local_now_fn,
         sound_player=sound_player,
         enable_session_monitor=enable_session_monitor,
+        healthcare_transport=healthcare_transport,
     )
     task_manager = ConversationalTaskManager(engine)
     engine.task_manager = task_manager
@@ -378,6 +389,60 @@ def create_app(
             events=events,
             timestamp=format_utc(utc_now()),
         )
+
+    # ------------------------------------------------------------------
+    # AI Engine Tool Schemas & SafeBridge Integration (Additive)
+    # ------------------------------------------------------------------
+
+    @application.get(
+        "/api/desktop/tools",
+        response_model=ToolsSchemaResponse,
+        tags=["Cross-Module Integration"],
+    )
+    def get_ai_tool_definitions() -> ToolsSchemaResponse:
+        """Return structured JSON Schema tool definitions for Manish's AI engine (port 8002)."""
+        return engine.get_ai_tools_schema()
+
+    @application.get(
+        "/api/desktop/safebridge/activity",
+        response_model=SafeBridgeActivityResponse,
+        tags=["SafeBridge & Healthcare Integration"],
+    )
+    def get_safebridge_activity(
+        push: bool = Query(default=False, description="Optionally push activity snapshot to port 8003."),
+    ) -> SafeBridgeActivityResponse:
+        """Return PHI-free desktop activity & wellness snapshot for Tarun's healthcare backend (port 8003)."""
+        snapshot = engine.get_safebridge_activity()
+        if push:
+            engine.safebridge.push_activity_to_healthcare(snapshot)
+        return snapshot
+
+    @application.post(
+        "/api/desktop/safebridge/reminder",
+        response_model=AppointmentReminderResponse,
+        tags=["SafeBridge & Healthcare Integration"],
+    )
+    def post_appointment_reminder(payload: AppointmentReminderRequest) -> AppointmentReminderResponse:
+        """Surface a PHI-free healthcare appointment reminder and emit frontend voice event."""
+        return engine.safebridge.record_reminder(payload)
+
+    @application.post(
+        "/api/desktop/safebridge/escalate",
+        response_model=SafeBridgeEscalationResponse,
+        tags=["SafeBridge & Healthcare Integration"],
+    )
+    def trigger_safebridge_escalation(payload: SafeBridgeEscalationRequest) -> SafeBridgeEscalationResponse:
+        """Urgent human-care escalation: interrupt nonessential desktop tasks and pause timers."""
+        return engine.trigger_urgent_escalation(payload)
+
+    @application.post(
+        "/api/desktop/safebridge/resolve",
+        response_model=SafeBridgeResolveResponse,
+        tags=["SafeBridge & Healthcare Integration"],
+    )
+    def resolve_safebridge_escalation(payload: SafeBridgeResolveRequest) -> SafeBridgeResolveResponse:
+        """Clear urgent human-care escalation lock once safe to resume desktop tasks."""
+        return engine.safebridge.resolve_escalation(payload)
 
     return application
 
