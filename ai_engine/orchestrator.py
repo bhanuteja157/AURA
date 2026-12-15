@@ -41,6 +41,8 @@ from ai_engine.schemas import (
     RespondRequest,
     RespondResponse,
     SafeBridgeReferralPayload,
+    TtsRequest,
+    TtsResponse,
     WaitMentoringRequest,
     WaitMentoringResponse,
 )
@@ -1808,5 +1810,49 @@ class AURAOrchestrator:
             guidance=guidance,
             voice_text=_to_voice_friendly(guidance),
             healthcare_response=hc_response,
+            timestamp=_utc_iso(),
+        )
+
+    def synthesize_speech(self, request: TtsRequest) -> TtsResponse:
+        """Synthesize regional speech via Gemini TTS strictly after explicit cloud AI/speech consent."""
+        session = self.memory.get_or_create(request.session_id)
+        consent_granted = bool(
+            (request.cloud_consent is True) or (session.cloud_ai_consent and request.cloud_consent is not False)
+        )
+        if not consent_granted:
+            return TtsResponse(
+                available=False,
+                session_id=session.session_id,
+                language=request.language,
+                provider="local_only",
+                consent_required=True,
+                consent_granted=False,
+                reason="informed_consent_required",
+                latency_ms=0.0,
+                timestamp=_utc_iso(),
+            )
+
+        if request.cloud_consent is True and not session.cloud_ai_consent:
+            session.cloud_ai_consent = True
+            session.cloud_consent_recorded_at = _utc_iso()
+
+        tts_result = self.gemini.synthesize_speech(
+            text=request.text,
+            language=request.language,
+            voice=request.voice,
+            style=request.style,
+        )
+        return TtsResponse(
+            available=tts_result.available,
+            session_id=session.session_id,
+            language=request.language,
+            provider="gemini_tts" if tts_result.available else "local_only",
+            model=tts_result.model_used,
+            mime_type=tts_result.mime_type,
+            audio_base64=tts_result.audio_base64,
+            consent_required=False,
+            consent_granted=True,
+            reason=tts_result.reason,
+            latency_ms=tts_result.latency_ms,
             timestamp=_utc_iso(),
         )

@@ -2,7 +2,7 @@ import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import App from "../App";
-import { isLikelySelfEcho, speakText, stopSpeaking } from "../services/speechService";
+import { isLikelySelfEcho, selectVoiceForLanguage, speakText, stopSpeaking } from "../services/speechService";
 
 beforeEach(() => {
   localStorage.clear();
@@ -585,5 +585,142 @@ describe("AURA Frontend MVP", () => {
     await waitFor(() => expect(screen.getByText("Informed consent recorded.")).toBeInTheDocument());
     expect(consentRecorded).toBe(true);
     expect(document.querySelectorAll('input[type="checkbox"]').length).toBe(0);
+  });
+
+  it("loads voices on voiceschanged, blocks wrong-language browser TTS, and plays consented Gemini TTS", async () => {
+    // 1. Strict regional voice selection never substitutes English voices for Indic scripts.
+    const onlyEnglishVoices = [
+      { lang: "en-US", name: "US English" },
+      { lang: "en-IN", name: "Microsoft Heera - English (India)" },
+    ];
+    expect(selectVoiceForLanguage(onlyEnglishVoices, "en")?.lang).toBe("en-IN");
+    expect(selectVoiceForLanguage(onlyEnglishVoices, "hi")).toBeNull();
+    expect(selectVoiceForLanguage(onlyEnglishVoices, "kn")).toBeNull();
+    expect(selectVoiceForLanguage(onlyEnglishVoices, "te")).toBeNull();
+    expect(selectVoiceForLanguage(onlyEnglishVoices, "ta")).toBeNull();
+
+    // 2. Dynamic `voiceschanged` discovery + SpeechRecognition locale switching + Gemini TTS fallback.
+    const recognitionInstances = [];
+    class MockRec {
+      constructor() {
+        this.lang = "en-IN";
+        recognitionInstances.push(this);
+      }
+      start() {}
+      stop() { this.onend?.(); }
+      abort() {}
+    }
+    window.SpeechRecognition = MockRec;
+
+    let currentVoices = [];
+    const listeners = new Map();
+    const spokenLocal = [];
+    window.SpeechSynthesisUtterance = function MockUtt(text) {
+      this.text = text;
+    };
+    window.speechSynthesis = {
+      cancel: vi.fn(),
+      getVoices: () => currentVoices,
+      addEventListener: (ev, cb) => listeners.set(ev, cb),
+      removeEventListener: (ev) => listeners.delete(ev),
+      speak: (utt) => spokenLocal.push(utt),
+    };
+
+    const audioPlayedSrcs = [];
+    global.Audio = function MockAudio(src) {
+      audioPlayedSrcs.push(src);
+      this.play = () => {
+        setTimeout(() => this.onended?.(), 5);
+        return Promise.resolve();
+      };
+      this.pause = () => {};
+    };
+
+    const ttsRequests = [];
+    const mockJson = (data, status = 200) =>
+      Promise.resolve({
+        ok: status >= 200 && status < 300,
+        status,
+        headers: { get: () => "application/json" },
+        json: () => Promise.resolve(data),
+      });
+
+    global.fetch = vi.fn((url, opts = {}) => {
+      if (url.includes("/api/system/modules")) {
+        return mockJson({
+          service: "aura_unified",
+          modules: { desktop_agent: { available: true }, ai_engine: { available: true }, healthcare: { available: true } },
+        });
+      }
+      if (url.includes("/api/ai/health")) {
+        return mockJson({ status: "ok", gemini_configured: true, model: "gemini-3.5-flash-lite" });
+      }
+      if (url.includes("/api/desktop/session")) {
+        return mockJson({ break_recommended: false, conversation_paused: false, state: "active" });
+      }
+      if (url.includes("/api/ai/respond")) {
+        const body = JSON.parse(opts.body);
+        return mockJson({
+          session_id: body.session_id,
+          reply_text: "நான் உங்களுடன் இருக்கிறேன். மெதுவாக மூச்சு விடுங்கள்.",
+          voice_text: "நான் உங்களுடன் இருக்கிறேன். மெதுவாக மூச்சு விடுங்கள்.",
+          language: body.language,
+          intent: "support",
+          risk_level: "low",
+          disc_style: "S",
+          bace_barriers: [],
+          gemini_used: true,
+        });
+      }
+      if (url.includes("/api/ai/consent")) {
+        return mockJson({ session_id: "s1", cloud_ai_consent: true, recorded_at: "now", message: "Consent saved." });
+      }
+      if (url.includes("/api/ai/tts")) {
+        const body = JSON.parse(opts.body);
+        ttsRequests.push(body);
+        return mockJson({
+          available: true,
+          provider: "gemini_tts",
+          model: "gemini-3.8-flash-lite-tts",
+          mime_type: "audio/wav",
+          audio_base64: "UklGRg==",
+          consent_granted: true,
+        });
+      }
+      return mockJson({});
+    });
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Gemini Live")).toBeInTheDocument());
+
+    // Start mic in English, then simulate async browser voiceschanged loading en-IN + hi-IN
+    fireEvent.click(screen.getByLabelText("Start voice input"));
+    expect(recognitionInstances[0].lang).toBe("en-IN");
+
+    currentVoices = [
+      { lang: "en-IN", name: "Heera India" },
+      { lang: "hi-IN", name: "Hemant Hindi" },
+    ];
+    listeners.get("voiceschanged")?.();
+
+    // Switch to Tamil (ta-IN has NO browser voice) -> mic immediately re-binds to ta-IN
+    fireEvent.click(screen.getByText("தமிழ்"));
+    expect(recognitionInstances[recognitionInstances.length - 1].lang).toBe("ta-IN");
+
+    const input = screen.getByPlaceholderText(/Share what feels heavy/i);
+    fireEvent.change(input, { target: { value: "பயம்" } });
+    fireEvent.submit(input.closest("form"));
+
+    // Must NOT use English/Hindi browser speech for Tamil, and MUST ask consent before cloud Gemini TTS
+    await waitFor(() => expect(screen.getByText("Allow Consented Cloud AI")).toBeInTheDocument());
+    expect(spokenLocal.length).toBe(0);
+    expect(ttsRequests.length).toBe(0);
+
+    // Grant consent -> replays Tamil reply automatically through /api/ai/tts WAV playback
+    fireEvent.click(screen.getByText("Allow Consented Cloud AI"));
+    await waitFor(() => expect(ttsRequests.length).toBe(1));
+    expect(ttsRequests[0].language).toBe("ta");
+    expect(ttsRequests[0].cloud_consent).toBe(true);
+    await waitFor(() => expect(audioPlayedSrcs.length).toBe(1));
   });
 });

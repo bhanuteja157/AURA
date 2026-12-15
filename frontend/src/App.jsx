@@ -1,14 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Sparkles,
-  MessageCircleHeart,
-  Building2,
-  HeartPulse,
-  FileText,
-  Monitor,
   EyeOff,
   PhoneCall,
   Settings,
+  ArrowLeft,
 } from "lucide-react";
 import { loadEndpointsConfig, saveEndpointsConfig } from "./config/apiConfig";
 import { createAuraApi, discoverServices } from "./services/apiClient";
@@ -22,12 +18,12 @@ import EscalationModal from "./components/EscalationModal";
 import StudyPlannerCloak from "./components/StudyPlannerCloak";
 import SettingsPrivacyModal from "./components/SettingsPrivacyModal";
 
-const TABS = [
-  { id: "sanctuary", label: "Sanctuary", icon: MessageCircleHeart },
-  { id: "care", label: "Care & Booking", icon: Building2 },
-  { id: "safebridge", label: "SafeBridge", icon: HeartPulse },
-  { id: "handoff", label: "Clinical Handoff", icon: FileText },
-  { id: "desktop", label: "Desktop Companion", icon: Monitor },
+const VIEWS = [
+  { id: "sanctuary", label: "Sanctuary" },
+  { id: "care", label: "Care & Booking" },
+  { id: "safebridge", label: "SafeBridge" },
+  { id: "handoff", label: "Clinical Handoff" },
+  { id: "desktop", label: "Desktop Companion" },
 ];
 
 export default function App() {
@@ -106,61 +102,62 @@ export default function App() {
   const onlineCount = [services?.desktop?.available, services?.ai?.available, services?.healthcare?.available].filter(Boolean).length;
 
   return (
-    <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,_rgba(20,184,166,0.12),_#060d18_60%)] text-slate-100">
-      {/* Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-teal-500/15 bg-[#060d18]/85 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
+    <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,_rgba(45,212,191,0.13),_#060d18_62%)] text-slate-100">
+      {/* Minimal Sanctuary Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-white/5 bg-[#060d18]/75 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-2.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-teal-400 to-cyan-600 text-slate-950 shadow-md shadow-teal-500/20">
-              <Sparkles className="h-5 w-5" />
+            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-teal-300 to-cyan-600 text-slate-950 shadow-md shadow-teal-500/20">
+              <Sparkles className="h-4 w-4" />
             </div>
             <div>
-              <h1 className="text-base font-bold tracking-tight text-white">AURA</h1>
-              <p className="text-[11px] text-teal-200/75">
-                Adaptive Understanding &amp; Responsive Assistant
+              <h1 className="text-sm font-semibold tracking-tight text-white">AURA Sanctuary</h1>
+              <p className="text-[10px] text-slate-400">
+                Anonymous • No registration required
               </p>
             </div>
           </div>
 
-          <nav className="flex flex-wrap items-center gap-1.5" aria-label="Primary navigation">
-            {TABS.map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
+          <nav
+            className="flex flex-wrap items-center gap-1 rounded-full border border-white/5 bg-white/[0.03] p-1"
+            aria-label="Primary navigation"
+          >
+            {VIEWS.map((view) => {
+              const active = activeTab === view.id;
               return (
                 <button
-                  key={tab.id}
+                  key={view.id}
                   type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition ${
+                  onClick={() => setActiveTab(view.id)}
+                  className={`rounded-full px-3 py-1 text-[11px] font-medium transition ${
                     active
-                      ? "bg-teal-500/20 text-teal-100 border border-teal-400/40"
-                      : "text-slate-300 hover:bg-slate-800/70 hover:text-white border border-transparent"
+                      ? "bg-teal-400/20 text-teal-100"
+                      : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200"
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" />
-                  {tab.label}
+                  {view.label}
                 </button>
               );
             })}
           </nav>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => setCloaked(true)}
               title="Quick-Cloak to Study Planner (Ctrl+Shift+H)"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-teal-400/40"
+              className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:border-teal-400/35 hover:text-white"
             >
-              <EyeOff className="h-3.5 w-3.5 text-teal-300" />
+              <EyeOff className="h-3 w-3 text-teal-300" />
               Quick Cloak
             </button>
 
             <button
               type="button"
               onClick={() => openEscalation([], "24/7 confidential human support is always available.")}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/20 border border-rose-400/40 px-3 py-1.5 text-xs font-semibold text-rose-100 hover:bg-rose-500/30"
+              className="inline-flex items-center gap-1 rounded-full border border-rose-400/35 bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/25"
             >
-              <PhoneCall className="h-3.5 w-3.5" />
+              <PhoneCall className="h-3 w-3" />
               14416 / 112
             </button>
 
@@ -168,17 +165,30 @@ export default function App() {
               type="button"
               onClick={() => setSettingsOpen(true)}
               aria-label="Open settings and privacy controls"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/80 px-2.5 py-1.5 text-xs text-slate-200 hover:border-teal-400/40"
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[11px] text-slate-300 hover:border-teal-400/35 hover:text-white"
             >
-              <Settings className="h-3.5 w-3.5 text-teal-300" />
+              <Settings className="h-3 w-3 text-teal-300" />
               <span className="hidden sm:inline">{onlineCount}/3 Online</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="mx-auto max-w-7xl px-4 py-6">
+      {/* Main Centered Canvas */}
+      <main className="mx-auto max-w-5xl px-4 py-5">
+        {activeTab !== "sanctuary" ? (
+          <div className="mb-4">
+            <button
+              type="button"
+              onClick={() => setActiveTab("sanctuary")}
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs text-slate-300 hover:border-teal-400/40 hover:text-white"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to Voice Sanctuary
+            </button>
+          </div>
+        ) : null}
+
         {activeTab === "sanctuary" ? (
           <SanctuaryChat
             api={api}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Send,
   Volume2,
@@ -13,21 +13,23 @@ import {
   Coffee,
   Sparkles,
   AlertCircle,
-  Globe,
   ShieldAlert,
   ClipboardList,
   MonitorCheck,
   Download,
+  SlidersHorizontal,
+  X,
 } from "lucide-react";
 import VoiceOrb from "./VoiceOrb";
 import { SUPPORTED_LANGUAGES } from "../config/apiConfig";
 import {
   getSpeechCapabilities,
   isLikelySelfEcho,
-  speakText,
+  speakWithFallback,
   startSpeechRecognition,
   stopSpeaking,
   stopSpeechRecognition,
+  subscribeVoicesChanged,
 } from "../services/speechService";
 
 const SCREENING_ANSWERS = [
@@ -66,8 +68,12 @@ export default function SanctuaryChat({
   const [micMuted, setMicMuted] = useState(false);
   const [voiceSessionActive, setVoiceSessionActive] = useState(false);
   const [speechNotice, setSpeechNotice] = useState("");
+  const [speechSourceLabel, setSpeechSourceLabel] = useState("");
+  const [pendingCloudVoiceReply, setPendingCloudVoiceReply] = useState(null);
+  const [toolsDrawerOpen, setToolsDrawerOpen] = useState(false);
   const [nextContext, setNextContext] = useState(null);
   const [breakBanner, setBreakBanner] = useState(null);
+  const [speechCaps, setSpeechCaps] = useState(() => getSpeechCapabilities());
   const [aiInsights, setAiInsights] = useState({
     discStyle: "S",
     baceBarriers: [],
@@ -91,16 +97,26 @@ export default function SanctuaryChat({
   const resumeTimerRef = useRef(null);
   const messagesEndRef = useRef(null);
 
-  // Refs prevent stale closures across async speech synthesis and recognition events.
+  // Refs avoid stale closures inside asynchronous SpeechRecognition / SpeechSynthesis / Audio callbacks.
   const voiceSessionRef = useRef(voiceSessionActive);
   const micMutedRef = useRef(micMuted);
   const autoSpeakRef = useRef(autoSpeak);
   const orbStateRef = useRef(orbState);
   const currentLangRef = useRef(activeSession?.language || "en");
+  const cloudConsentRef = useRef(aiInsights.cloudConsentGranted);
 
-  const speechCaps = useMemo(() => getSpeechCapabilities(), []);
   const currentLang = activeSession?.language || "en";
-  const langCaps = speechCaps.voicesByLang[currentLang] || {};
+  const currentLangMeta = SUPPORTED_LANGUAGES.find((l) => l.code === currentLang) || SUPPORTED_LANGUAGES[0];
+  const langCaps = speechCaps.voicesByLang?.[currentLang] || {};
+
+  // Subscribe cleanly to browser `voiceschanged` so regional voices update as soon as loaded.
+  useEffect(() => {
+    setSpeechCaps(getSpeechCapabilities());
+    const unsubscribe = subscribeVoicesChanged((nextCaps) => {
+      setSpeechCaps(nextCaps);
+    });
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     voiceSessionRef.current = voiceSessionActive;
@@ -123,6 +139,10 @@ export default function SanctuaryChat({
   }, [currentLang]);
 
   useEffect(() => {
+    cloudConsentRef.current = aiInsights.cloudConsentGranted;
+  }, [aiInsights.cloudConsentGranted]);
+
+  useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [activeSession?.messages?.length]);
 
@@ -133,16 +153,19 @@ export default function SanctuaryChat({
     }
   }, []);
 
-  const stopListening = useCallback((abort = true) => {
-    clearScheduledResume();
-    if (recognitionRef.current) {
-      stopSpeechRecognition(recognitionRef.current, { abort });
-      recognitionRef.current = null;
-    }
-    setInterimText("");
-  }, [clearScheduledResume]);
+  const stopListening = useCallback(
+    (abort = true) => {
+      clearScheduledResume();
+      if (recognitionRef.current) {
+        stopSpeechRecognition(recognitionRef.current, { abort });
+        recognitionRef.current = null;
+      }
+      setInterimText("");
+    },
+    [clearScheduledResume]
+  );
 
-  // Cleanup microphone & TTS cleanly on unmount or session switch.
+  // Cleanup microphone & audio playback cleanly on unmount.
   useEffect(() => {
     return () => {
       clearScheduledResume();
@@ -151,7 +174,7 @@ export default function SanctuaryChat({
     };
   }, [clearScheduledResume]);
 
-  // Sync SafeBridge context, Desktop session timer, and AI session metadata.
+  // Sync optional background context (SafeBridge next cue, Desktop break timer, anonymous AI session state).
   useEffect(() => {
     let cancelled = false;
     async function loadSessionContext() {
@@ -182,18 +205,20 @@ export default function SanctuaryChat({
         try {
           const snap = await api.getAiSession(activeSession.sessionId);
           if (!cancelled && snap) {
+            const consentFlag = Boolean(snap.cloud_ai_consent);
+            cloudConsentRef.current = consentFlag;
             setAiInsights((prev) => ({
               ...prev,
               discStyle: snap.disc_style || prev.discStyle,
               baceBarriers: snap.bace_barriers || [],
               emotionalConcerns: snap.emotional_concerns || [],
               practicalStressors: snap.practical_stressors || [],
-              cloudConsentGranted: Boolean(snap.cloud_ai_consent),
+              cloudConsentGranted: consentFlag,
               screening: snap.screening || null,
             }));
           }
         } catch {
-          // new session not yet created on backend
+          // new anonymous session not yet persisted on backend
         }
       }
     }
@@ -205,62 +230,67 @@ export default function SanctuaryChat({
 
   const submitMessageRef = useRef(null);
 
-  const beginListening = useCallback(() => {
-    if (micMutedRef.current) {
-      setSpeechNotice("Microphone is muted. Unmute to continue voice conversation.");
-      return;
-    }
-    if (orbStateRef.current === "speaking" || orbStateRef.current === "thinking") {
-      return;
-    }
-    stopListening(true);
-    stopSpeaking();
-    setSpeechNotice("");
-    setInterimText("");
-    setOrbState("listening");
+  const beginListening = useCallback(
+    (langOverride = null) => {
+      if (micMutedRef.current) {
+        setSpeechNotice("Microphone is muted. Unmute to continue voice conversation.");
+        return;
+      }
+      if (orbStateRef.current === "speaking" || orbStateRef.current === "thinking") {
+        return;
+      }
+      stopListening(true);
+      stopSpeaking();
+      setSpeechNotice("");
+      setInterimText("");
+      setOrbState("listening");
 
-    const rec = startSpeechRecognition({
-      languageCode: currentLangRef.current,
-      onTranscript: ({ finalText, interimText: interim }) => {
-        if (interim) {
-          if (isLikelySelfEcho(interim)) {
-            setInterimText("");
-          } else {
-            setInterimText(interim);
+      const rec = startSpeechRecognition({
+        languageCode: langOverride || currentLangRef.current,
+        onTranscript: ({ finalText, interimText: interim }) => {
+          if (interim) {
+            if (isLikelySelfEcho(interim)) {
+              setInterimText("");
+            } else {
+              setInterimText(interim);
+            }
           }
-        }
-        if (finalText) {
-          if (isLikelySelfEcho(finalText)) {
+          if (finalText) {
+            if (isLikelySelfEcho(finalText)) {
+              setInterimText("");
+              setSpeechNotice("Filtered AURA speaker echo — waiting for your voice.");
+              return;
+            }
             setInterimText("");
-            setSpeechNotice("Filtered AURA speaker echo — waiting for your voice.");
-            return;
+            stopListening(true);
+            submitMessageRef.current?.(finalText, { fromVoice: true });
           }
-          setInterimText("");
-          stopListening(true);
-          submitMessageRef.current?.(finalText, { fromVoice: true });
-        }
-      },
-      onError: (msg, code) => {
-        recognitionRef.current = null;
-        if (code === "not-allowed" || code === "service-not-allowed") {
-          setVoiceSessionActive(false);
-        }
-        setSpeechNotice(msg);
-        setOrbState((prev) => (prev === "listening" ? "idle" : prev));
-      },
-      onEnd: () => {
-        recognitionRef.current = null;
-        setOrbState((prev) => (prev === "listening" ? "idle" : prev));
-      },
-    });
+        },
+        onError: (msg, code) => {
+          recognitionRef.current = null;
+          if (code === "not-allowed" || code === "service-not-allowed") {
+            setVoiceSessionActive(false);
+            voiceSessionRef.current = false;
+          }
+          setSpeechNotice(msg);
+          setOrbState((prev) => (prev === "listening" ? "idle" : prev));
+        },
+        onEnd: () => {
+          recognitionRef.current = null;
+          setOrbState((prev) => (prev === "listening" ? "idle" : prev));
+        },
+      });
 
-    if (!rec) {
-      setVoiceSessionActive(false);
-      setOrbState("idle");
-    } else {
-      recognitionRef.current = rec;
-    }
-  }, [stopListening]);
+      if (!rec) {
+        setVoiceSessionActive(false);
+        voiceSessionRef.current = false;
+        setOrbState("idle");
+      } else {
+        recognitionRef.current = rec;
+      }
+    },
+    [stopListening]
+  );
 
   const scheduleListeningResume = useCallback(() => {
     clearScheduledResume();
@@ -275,7 +305,7 @@ export default function SanctuaryChat({
   }, [beginListening, clearScheduledResume]);
 
   const speakResponse = useCallback(
-    (text, langOverride = null, { haltAutoResume = false } = {}) => {
+    async (text, langOverride = null, { haltAutoResume = false, consentOverride = null } = {}) => {
       if (!autoSpeakRef.current || !text) {
         if (!haltAutoResume) {
           setOrbState("idle");
@@ -283,21 +313,72 @@ export default function SanctuaryChat({
         }
         return;
       }
-      // Pause microphone while AURA speaks so it never recognizes its own voice.
+
+      // Pause recognition so AURA never transcribes its own speaker output.
       stopListening(true);
       const targetLang = langOverride || currentLangRef.current;
-      speakText(text, targetLang, {
-        onStart: () => setOrbState("speaking"),
+      const targetMeta = SUPPORTED_LANGUAGES.find((l) => l.code === targetLang) || SUPPORTED_LANGUAGES[0];
+      const hasConsent = consentOverride !== null ? Boolean(consentOverride) : cloudConsentRef.current;
+
+      await speakWithFallback({
+        text,
+        languageCode: targetLang,
+        sessionId: activeSession?.sessionId,
+        cloudConsentGranted: hasConsent,
+        synthesizeCloudTts: services?.ai?.available ? (payload) => api.synthesizeSpeech(payload) : null,
+        onStart: ({ mode, voiceName } = {}) => {
+          setPendingCloudVoiceReply(null);
+          setSpeechSourceLabel(
+            mode === "gemini_tts"
+              ? `Gemini Cloud Voice (${targetMeta.speechLocale})`
+              : voiceName
+                ? `${voiceName} (${targetMeta.speechLocale})`
+                : targetMeta.speechLocale
+          );
+          setOrbState("speaking");
+        },
         onEnd: () => {
+          setSpeechSourceLabel("");
           setOrbState((prev) => (prev === "escalation" ? "escalation" : "idle"));
           if (!haltAutoResume) {
             scheduleListeningResume();
           }
         },
+        onNeedsCloudVoiceConsent: (pendingInfo) => {
+          setPendingCloudVoiceReply(pendingInfo);
+        },
+        onStatusNotice: (notice) => {
+          if (notice) setSpeechNotice(notice);
+        },
       });
     },
-    [scheduleListeningResume, stopListening]
+    [activeSession?.sessionId, api, scheduleListeningResume, services?.ai?.available, stopListening]
   );
+
+  const handleLanguageChange = (nextLang) => {
+    if (nextLang === currentLang) return;
+    currentLangRef.current = nextLang;
+    onSetLanguage(nextLang);
+    stopSpeaking();
+    setPendingCloudVoiceReply(null);
+    setSpeechCaps(getSpeechCapabilities());
+
+    const meta = SUPPORTED_LANGUAGES.find((l) => l.code === nextLang) || SUPPORTED_LANGUAGES[0];
+    const caps = getSpeechCapabilities();
+    const voiceInfo = caps.voicesByLang?.[nextLang];
+    if (!voiceInfo?.ttsVoiceAvailable && !cloudConsentRef.current) {
+      setSpeechNotice(
+        `Switched to ${meta.label} (${meta.speechLocale}). No native browser voice detected; allow Gemini Cloud Voice for spoken replies.`
+      );
+    } else {
+      setSpeechNotice("");
+    }
+
+    // Re-bind live SpeechRecognition locale immediately when switching mid-conversation.
+    if (voiceSessionRef.current && !micMutedRef.current && orbStateRef.current === "listening") {
+      beginListening(nextLang);
+    }
+  };
 
   const applyAiResponse = useCallback(
     (aiRes) => {
@@ -305,8 +386,12 @@ export default function SanctuaryChat({
       const spokenText = aiRes.voice_text || reply;
       const respLang = aiRes.language || currentLangRef.current;
       if (respLang && respLang !== currentLangRef.current) {
+        currentLangRef.current = respLang;
         onSetLanguage(respLang);
       }
+
+      const granted = Boolean(aiRes.cloud_consent_granted);
+      cloudConsentRef.current = granted;
 
       setAiInsights({
         discStyle: aiRes.disc_style || "S",
@@ -323,7 +408,7 @@ export default function SanctuaryChat({
         geminiUsed: Boolean(aiRes.gemini_used),
         openaiUsed: Boolean(aiRes.openai_used),
         providerUsed: aiRes.provider_used || (aiRes.gemini_used ? "gemini" : "local_offline"),
-        cloudConsentGranted: Boolean(aiRes.cloud_consent_granted),
+        cloudConsentGranted: granted,
         cloudConsentRequired: Boolean(aiRes.cloud_consent_required),
       });
 
@@ -345,6 +430,7 @@ export default function SanctuaryChat({
       onAppendMessage({
         role: "assistant",
         text: reply,
+        spokenText,
         language: respLang,
         source: "ai_engine",
         meta: {
@@ -352,6 +438,8 @@ export default function SanctuaryChat({
           detectedIntents: aiRes.detected_intents || [],
           risk_level: aiRes.risk_level,
           disc_style: aiRes.disc_style,
+          emotionalConcerns: aiRes.emotional_concerns || [],
+          practicalStressors: aiRes.practical_stressors || [],
           clarificationNeeded: Boolean(aiRes.clarification_needed),
           personalizedActivity: aiRes.personalized_activity || null,
           providers: Array.isArray(aiRes.healthcare_data?.providers)
@@ -369,16 +457,17 @@ export default function SanctuaryChat({
 
       if (isCrisisOrUrgent) {
         setVoiceSessionActive(false);
+        voiceSessionRef.current = false;
         setOrbState("escalation");
         onOpenEscalation(
           [],
           "Immediate confidential human support (Tele-MANAS 14416 / Emergency 112). Nonessential desktop tasks were paused for your safety."
         );
-        speakResponse(spokenText, respLang, { haltAutoResume: true });
+        speakResponse(spokenText, respLang, { haltAutoResume: true, consentOverride: granted });
         return;
       }
 
-      speakResponse(spokenText, respLang);
+      speakResponse(spokenText, respLang, { consentOverride: granted });
     },
     [api, onAppendMessage, onOpenEscalation, onPlanSelected, onSetLanguage, speakResponse]
   );
@@ -394,6 +483,7 @@ export default function SanctuaryChat({
       setInputText("");
       setInterimText("");
       setSpeechNotice("");
+      setPendingCloudVoiceReply(null);
 
       onAppendMessage({
         role: "user",
@@ -403,7 +493,6 @@ export default function SanctuaryChat({
       });
       setOrbState("thinking");
 
-      // 1. Call AI Engine when available (handles multilingual intake, PHQ-9/GAD-7, DiSC/BACE, Desktop tasks, SafeBridge & Handoff).
       if (services?.ai?.available) {
         try {
           const aiRes = await api.sendAiMessage({
@@ -429,7 +518,6 @@ export default function SanctuaryChat({
         }
       }
 
-      // 2. Fallback: SafeBridge direct check if AI Engine (8002/8000) is offline.
       let triage = null;
       if (services?.healthcare?.available) {
         try {
@@ -441,6 +529,7 @@ export default function SanctuaryChat({
           });
           if (triage.escalate) {
             setVoiceSessionActive(false);
+            voiceSessionRef.current = false;
             setOrbState("escalation");
             onAppendMessage({
               role: "assistant",
@@ -454,11 +543,10 @@ export default function SanctuaryChat({
             return;
           }
         } catch {
-          // handled below
+          // handled honestly below
         }
       }
 
-      // Report honestly when AI Engine is offline without fabricating AI responses.
       const offlineNotice = triage
         ? `SafeBridge check recorded (severity: ${triage.severity}). ${triage.guidance} Note: AI Engine (port 8002) is currently offline, so live AI conversational generation is unavailable.`
         : "AI Engine (port 8002) is currently offline. Live SafeBridge triage, care discovery, check-ins, and handoff tools remain available in the tabs above.";
@@ -491,11 +579,12 @@ export default function SanctuaryChat({
 
   const handleToggleListen = () => {
     if (orbState === "speaking") {
-      // Barge-in / interrupt speech and immediately listen for patient!
       stopSpeaking();
+      setSpeechSourceLabel("");
       setOrbState("idle");
       if (!micMuted && speechCaps.recognitionSupported) {
         setVoiceSessionActive(true);
+        voiceSessionRef.current = true;
         beginListening();
       }
       return;
@@ -503,6 +592,7 @@ export default function SanctuaryChat({
 
     if (orbState === "listening") {
       setVoiceSessionActive(false);
+      voiceSessionRef.current = false;
       stopListening(true);
       setOrbState("idle");
       return;
@@ -539,12 +629,14 @@ export default function SanctuaryChat({
     clearScheduledResume();
     stopListening(true);
     stopSpeaking();
+    setSpeechSourceLabel("");
     setOrbState("idle");
     setSpeechNotice("Voice session paused cleanly.");
   };
 
   const handleStartScreening = async (instrument) => {
     if (!services?.ai?.available) return;
+    setToolsDrawerOpen(false);
     setOrbState("thinking");
     try {
       const res = await api.startScreening({
@@ -577,23 +669,38 @@ export default function SanctuaryChat({
   };
 
   const handleCloudConsent = async (allowCloud) => {
-    if (!services?.ai?.available) return;
+    if (!services?.ai?.available) {
+      setPendingCloudVoiceReply(null);
+      return;
+    }
+    const pendingToReplay = allowCloud ? pendingCloudVoiceReply : null;
     try {
       const res = await api.setCloudConsent({
         sessionId: activeSession.sessionId,
         cloudAiConsent: allowCloud,
       });
+      const granted = Boolean(res.cloud_ai_consent);
+      cloudConsentRef.current = granted;
       setAiInsights((prev) => ({
         ...prev,
-        cloudConsentGranted: Boolean(res.cloud_ai_consent),
+        cloudConsentGranted: granted,
         cloudConsentRequired: false,
       }));
-      onAppendMessage({
-        role: "system",
-        text: res.message,
-        language: currentLang,
-        source: "privacy_consent",
-      });
+      setPendingCloudVoiceReply(null);
+      if (res.message) {
+        onAppendMessage({
+          role: "system",
+          text: res.message,
+          language: currentLang,
+          source: "privacy_consent",
+        });
+      }
+      if (granted && pendingToReplay?.text) {
+        setSpeechNotice("");
+        speakResponse(pendingToReplay.text, pendingToReplay.languageCode || currentLang, {
+          consentOverride: true,
+        });
+      }
     } catch (err) {
       setSpeechNotice(err.message);
     }
@@ -604,512 +711,524 @@ export default function SanctuaryChat({
     submitMessage(inputText, { fromVoice: false });
   };
 
+  const aiModeBadge = services?.ai?.available
+    ? aiInsights.openaiUsed
+      ? "OpenAI Fallback"
+      : services.ai.geminiConfigured
+        ? "Gemini Live"
+        : "Offline Fallback Mode"
+    : "AI Offline";
+
+  const showConsentPrompt =
+    (aiInsights.cloudConsentRequired && !aiInsights.cloudConsentGranted) || Boolean(pendingCloudVoiceReply);
+
   return (
-    <div className="grid gap-5 lg:grid-cols-12">
-      {/* Left Sidebar: Anonymous Sessions, Language & Adaptive Personalization */}
-      <aside className="space-y-4 lg:col-span-4">
-        <div className="rounded-2xl border border-teal-500/20 bg-[#0b1628]/85 p-4 backdrop-blur">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-teal-100">Anonymous Sessions</h2>
-            <button
-              type="button"
-              onClick={() => onNewSession()}
-              className="inline-flex items-center gap-1 rounded-lg bg-teal-500/20 px-2.5 py-1 text-xs font-medium text-teal-200 hover:bg-teal-500/30"
-            >
-              <Plus className="h-3.5 w-3.5" /> New
-            </button>
-          </div>
-          <p className="mt-1 text-[11px] text-slate-400">
-            No registration required. Stored locally only.
-          </p>
+    <div className="relative mx-auto flex max-w-3xl flex-col">
+      {/* Compact Top Voice Strip (Drawer Trigger + 5 Language Pills + Subtle AI Mode Pill) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
+        <button
+          type="button"
+          onClick={() => setToolsDrawerOpen(true)}
+          className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-slate-300 transition hover:border-teal-400/40 hover:text-white"
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5 text-teal-300" />
+          <span>Sessions &amp; Tools</span>
+        </button>
 
-          <div className="mt-3">
-            <label className="block text-[11px] text-slate-400">Optional Local Alias</label>
-            <input
-              type="text"
-              value={activeSession?.patientAlias || ""}
-              onChange={(e) => onUpdateAlias(e.target.value)}
-              placeholder="e.g., Meera (Local Session)"
-              className="mt-1 w-full rounded-lg border border-slate-700/80 bg-slate-900/70 px-2.5 py-1.5 text-xs text-slate-100 focus:border-teal-400 focus:outline-none"
-            />
-          </div>
-
-          <div className="mt-3 max-h-40 space-y-1.5 overflow-y-auto pr-1">
-            {sessions.map((s) => {
-              const active = s.sessionId === activeSession?.sessionId;
-              return (
-                <div
-                  key={s.sessionId}
-                  className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs transition ${
-                    active
-                      ? "border-teal-400/50 bg-teal-500/15 text-teal-100"
-                      : "border-slate-800 bg-slate-900/40 text-slate-300 hover:border-slate-700"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSelectSession(s.sessionId)}
-                    className="flex flex-1 items-center gap-2 text-left"
-                  >
-                    <MessageSquare className="h-3.5 w-3.5 shrink-0 text-teal-300" />
-                    <div className="min-w-0">
-                      <div className="truncate font-medium">{s.label}</div>
-                      <div className="truncate font-mono text-[10px] text-slate-400">
-                        {s.sessionId}
-                      </div>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteSession(s.sessionId)}
-                    aria-label={`Delete ${s.label}`}
-                    className="ml-2 rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+        <div
+          className="flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/10 bg-white/[0.03] p-1"
+          role="group"
+          aria-label="Language selector"
+        >
+          {SUPPORTED_LANGUAGES.map((lang) => {
+            const selected = currentLang === lang.code;
+            return (
+              <button
+                key={lang.code}
+                type="button"
+                onClick={() => handleLanguageChange(lang.code)}
+                className={`rounded-full px-2.5 py-1 text-xs font-medium transition ${
+                  selected
+                    ? "bg-teal-400/20 text-teal-100"
+                    : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200"
+                }`}
+              >
+                {lang.nativeLabel}
+              </button>
+            );
+          })}
         </div>
 
-        {/* Language Selection (5 regional languages) */}
-        <div className="rounded-2xl border border-teal-500/20 bg-[#0b1628]/85 p-4">
-          <div className="flex items-center gap-2 text-sm font-semibold text-teal-100">
-            <Globe className="h-4 w-4 text-teal-300" />
-            Voice &amp; Text Language
-          </div>
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            {SUPPORTED_LANGUAGES.map((lang) => {
-              const selected = currentLang === lang.code;
-              return (
-                <button
-                  key={lang.code}
-                  type="button"
-                  onClick={() => onSetLanguage(lang.code)}
-                  className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
-                    selected
-                      ? "border-teal-400 bg-teal-500/20 text-teal-100"
-                      : "border-slate-800 bg-slate-900/50 text-slate-300 hover:border-slate-700"
-                  }`}
-                >
-                  <div className="font-semibold">{lang.nativeLabel}</div>
-                  <div className="text-[10px] text-slate-400">{lang.label}</div>
-                </button>
-              );
-            })}
-          </div>
-          <p className="mt-2.5 text-[11px] text-slate-400">
-            Browser voice:{" "}
-            {speechCaps.recognitionSupported ? "Speech input ready" : "Text fallback ready"} •{" "}
-            {speechCaps.synthesisSupported
-              ? langCaps.ttsVoiceAvailable
-                ? `TTS voice (${langCaps.voiceName})`
-                : "TTS fallback voice (browser-dependent)"
-              : "TTS unsupported"}
-          </p>
-        </div>
+        <span
+          className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+            services?.ai?.geminiConfigured || aiInsights.openaiUsed
+              ? "border-emerald-400/25 bg-emerald-500/10 text-emerald-200"
+              : "border-white/10 bg-white/[0.03] text-slate-400"
+          }`}
+        >
+          {aiModeBadge}
+        </span>
+      </div>
 
-        {/* Adaptive Understanding (DiSC tone & BACE barriers) + Optional Self-Check */}
-        <div className="rounded-2xl border border-teal-500/20 bg-[#0b1628]/85 p-4 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-teal-100">
-              <ClipboardList className="h-4 w-4 text-teal-300" />
-              Adaptive Check-In &amp; Style
-            </span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                services?.ai?.geminiConfigured || aiInsights.openaiUsed
-                  ? "bg-emerald-500/20 text-emerald-200"
-                  : "bg-slate-800 text-slate-300"
-              }`}
-            >
-              {services?.ai?.available
-                ? aiInsights.openaiUsed
-                  ? "OpenAI Fallback"
-                  : services.ai.geminiConfigured
-                    ? "Gemini Live"
-                    : "Offline Fallback Mode"
-                : "AI Offline"}
-            </span>
-          </div>
-          <p className="mt-1.5 text-[11px] text-slate-300">
-            Pace: <strong className="text-teal-200">{DISC_LABELS[aiInsights.discStyle] || aiInsights.discStyle}</strong>
-          </p>
-          {aiInsights.emotionalConcerns?.length > 0 || aiInsights.practicalStressors?.length > 0 ? (
-            <div className="mt-2 flex flex-wrap gap-1">
-              {aiInsights.emotionalConcerns.map((c) => (
-                <span
-                  key={`em_${c}`}
-                  className="rounded-full border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 text-[10px] text-teal-200"
-                >
-                  {c.replace(/_/g, " ")}
-                </span>
-              ))}
-              {aiInsights.practicalStressors.map((s) => (
-                <span
-                  key={`st_${s}`}
-                  className="rounded-full border border-indigo-400/30 bg-indigo-500/10 px-2 py-0.5 text-[10px] text-indigo-200"
-                >
-                  {s.replace(/_/g, " ")}
-                </span>
-              ))}
-            </div>
-          ) : null}
-          {aiInsights.baceBarriers?.length > 0 ? (
-            <div className="mt-1.5 flex flex-wrap gap-1">
-              {aiInsights.baceBarriers.map((b) => (
-                <span
-                  key={b}
-                  className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] text-cyan-200"
-                >
-                  {b.replace(/_/g, " ")}
-                </span>
-              ))}
-            </div>
-          ) : (
-            <p className="mt-1 text-[11px] text-slate-400">
-              No diagnostic labels — AURA gently removes cost, stigma, or time barriers.
-            </p>
-          )}
-          {aiInsights.personalizedActivity ? (
-            <div className="mt-2.5 rounded-lg border border-emerald-500/25 bg-emerald-950/25 p-2 text-[11px] text-emerald-100">
-              <strong className="text-emerald-200">Personalized Step:</strong> {aiInsights.personalizedActivity}
-            </div>
-          ) : null}
-          {services?.ai?.available ? (
-            <div className="mt-3 flex flex-wrap gap-2">
+      {/* Contextual Alerts (Hidden unless active) */}
+      {breakBanner &&
+      (breakBanner.break_recommended ||
+        breakBanner.conversation_paused ||
+        breakBanner.state === "on_break" ||
+        breakBanner.state === "awaiting_patient_response") ? (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-100 backdrop-blur">
+          <span className="inline-flex items-center gap-2">
+            <Coffee className="h-4 w-4 text-amber-300" />
+            {breakBanner.voice_prompt || "You have been focusing steadily — consider a calm 5-minute break."}
+          </span>
+          <div className="flex items-center gap-2">
+            {breakBanner.awaiting_patient_response ? (
               <button
                 type="button"
-                onClick={() => handleStartScreening("phq9")}
-                className="rounded-lg border border-teal-500/35 bg-teal-500/15 px-2.5 py-1 text-[11px] font-medium text-teal-100 hover:bg-teal-500/25"
+                onClick={() => submitMessage("I'm back and ready to continue calmly")}
+                className="rounded-full bg-emerald-400/25 px-3 py-1 font-medium text-emerald-100 hover:bg-emerald-400/35"
               >
-                PHQ-9 Check-In
+                Resume Session
               </button>
+            ) : breakBanner.break_recommended ? (
               <button
                 type="button"
-                onClick={() => handleStartScreening("gad7")}
-                className="rounded-lg border border-cyan-500/35 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-medium text-cyan-100 hover:bg-cyan-500/25"
+                onClick={() => submitMessage("Start a 5 minute break")}
+                className="rounded-full bg-amber-400/25 px-3 py-1 font-medium text-amber-100 hover:bg-amber-400/35"
               >
-                GAD-7 Check-In
+                Start 5m Break
               </button>
-            </div>
-          ) : null}
-        </div>
-
-        {/* SafeBridge Next Cue */}
-        {nextContext?.next_activity ? (
-          <div className="rounded-2xl border border-cyan-500/25 bg-cyan-950/25 p-4">
-            <div className="flex items-center gap-2 text-xs font-semibold text-cyan-200">
-              <Sparkles className="h-4 w-4" />
-              SafeBridge Next Conversation Cue
-            </div>
-            <p className="mt-1.5 text-xs text-slate-200">{nextContext.conversation_prompt}</p>
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-cyan-200/80">
-              {nextContext.reminder_time ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-cyan-500/15 px-2 py-0.5">
-                  <Moon className="h-3 w-3" /> Reminder {nextContext.reminder_time}
-                </span>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => onNavigateTab("safebridge")}
-                className="text-teal-300 underline hover:text-teal-200"
-              >
-                Open SafeBridge Plan
-              </button>
-            </div>
-          </div>
-        ) : null}
-      </aside>
-
-      {/* Main Voice-First Sanctuary Canvas */}
-      <section className="flex flex-col rounded-2xl border border-teal-500/20 bg-[#0b1628]/85 p-4 sm:p-6 lg:col-span-8">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
-          <div>
-            <h2 className="text-base font-semibold text-white">AURA Sanctuary</h2>
-            <p className="text-xs text-slate-400">
-              Voice-First Session • ID: <span className="font-mono text-teal-300">{activeSession?.sessionId}</span>
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+            ) : null}
             <button
               type="button"
-              onClick={handleToggleMute}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
-                micMuted
-                  ? "border-amber-400/50 bg-amber-500/15 text-amber-100"
-                  : "border-slate-700 bg-slate-900/70 text-slate-200 hover:border-teal-400/50"
-              }`}
+              onClick={() => onNavigateTab("desktop")}
+              className="rounded-full bg-white/10 px-3 py-1 font-medium text-amber-100 hover:bg-white/15"
             >
-              {micMuted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5 text-teal-300" />}
-              {micMuted ? "Mic Muted" : "Mute Mic"}
-            </button>
-
-            <button
-              type="button"
-              onClick={handleCancelOrInterrupt}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/70 px-2.5 py-1.5 text-xs text-slate-200 hover:border-rose-400/50"
-            >
-              <Square className="h-3 w-3 text-rose-300" />
-              {orbState === "speaking" ? "Interrupt" : "Stop Voice"}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (autoSpeak) stopSpeaking();
-                setAutoSpeak((v) => !v);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/70 px-2.5 py-1.5 text-xs text-slate-200 hover:border-teal-400/50"
-            >
-              {autoSpeak ? <Volume2 className="h-3.5 w-3.5 text-teal-300" /> : <VolumeX className="h-3.5 w-3.5 text-slate-400" />}
-              {autoSpeak ? "Voice Reply On" : "Voice Reply Muted"}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onOpenEscalation([], "Immediate support requested from Sanctuary.")}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25"
-            >
-              <ShieldAlert className="h-3.5 w-3.5" /> Support 14416
+              Manage Break
             </button>
           </div>
         </div>
+      ) : null}
 
-        {breakBanner && (breakBanner.break_recommended || breakBanner.conversation_paused || breakBanner.state === "on_break" || breakBanner.state === "awaiting_patient_response") ? (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100">
-            <span className="inline-flex items-center gap-2">
-              <Coffee className="h-4 w-4 text-amber-300" />
-              {breakBanner.voice_prompt || "You have been focusing steadily — consider a calm 5-minute break."}
-            </span>
-            <div className="flex items-center gap-2">
-              {breakBanner.awaiting_patient_response ? (
-                <button
-                  type="button"
-                  onClick={() => submitMessage("I'm back and ready to continue calmly")}
-                  className="rounded-lg bg-emerald-400/25 px-2.5 py-1 font-medium text-emerald-100 hover:bg-emerald-400/35"
-                >
-                  Resume Session
-                </button>
-              ) : breakBanner.break_recommended ? (
-                <button
-                  type="button"
-                  onClick={() => submitMessage("Start a 5 minute break")}
-                  className="rounded-lg bg-amber-400/25 px-2.5 py-1 font-medium text-amber-100 hover:bg-amber-400/35"
-                >
-                  Start 5m Break
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => onNavigateTab("desktop")}
-                className="rounded-lg bg-slate-900/60 px-2.5 py-1 font-medium text-amber-100 hover:bg-slate-800"
-              >
-                Manage Break
-              </button>
-            </div>
-          </div>
-        ) : null}
-
-        {/* Active One-Question-at-a-Time PHQ-9 / GAD-7 Reflection */}
-        {aiInsights.screening?.active ? (
-          <div className="mt-3 rounded-xl border border-teal-400/35 bg-teal-950/35 p-3.5 text-xs">
-            <div className="flex items-center justify-between text-teal-200">
-              <span className="font-semibold uppercase">
-                {aiInsights.screening.instrument} Optional Self-Reflection ({aiInsights.screening.current_index + 1}/{aiInsights.screening.total_questions})
-              </span>
-              <span>Non-diagnostic • Speak or tap response</span>
-            </div>
-            <p className="mt-1.5 text-sm text-white">{aiInsights.screening.current_question}</p>
-            <div className="mt-2.5 flex flex-wrap gap-1.5">
-              {SCREENING_ANSWERS.map((ans) => (
-                <button
-                  key={ans.value}
-                  type="button"
-                  onClick={() => handleAnswerScreening(ans.value)}
-                  className="rounded-lg border border-teal-400/40 bg-teal-500/15 px-2.5 py-1 text-[11px] font-medium text-teal-100 hover:bg-teal-500/30"
-                >
-                  {ans.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-
-        {/* Informed Cloud AI Consent Gate (Zero Checkboxes) */}
-        {aiInsights.cloudConsentRequired && !aiInsights.cloudConsentGranted ? (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-amber-950/25 px-3.5 py-2.5 text-xs text-amber-100">
-            <div>
-              <div className="font-semibold text-amber-200">
-                Informed Cloud AI Consent (Privacy Protected)
-              </div>
-              <p className="mt-0.5 text-slate-200">
-                Sensitive patient health details stay strictly on this device unless you consent to Gemini / OpenAI assistance.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                onClick={() => handleCloudConsent(true)}
-                className="rounded-lg bg-teal-500 px-3 py-1 font-semibold text-slate-950 hover:bg-teal-400"
-              >
-                Allow Consented Cloud AI
-              </button>
-              <button
-                type="button"
-                onClick={() => handleCloudConsent(false)}
-                className="rounded-lg border border-slate-600 bg-slate-900 px-3 py-1 text-slate-200 hover:bg-slate-800"
-              >
-                Keep Strictly Local
-              </button>
-            </div>
-          </div>
-        ) : null}
-
-        {/* Conversational Desktop Action Proposal Banner (No checkboxes) */}
-        {aiInsights.desktopTask && ["proposed", "paused", "running"].includes(aiInsights.desktopTask.state) ? (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-400/35 bg-sky-950/30 px-3.5 py-2.5 text-xs text-sky-100">
-            <div>
-              <div className="flex items-center gap-1.5 font-semibold text-sky-200">
-                <MonitorCheck className="h-4 w-4" />
-                Desktop Consent Request ({aiInsights.desktopTask.state})
-              </div>
-              <p className="mt-0.5 text-slate-200">{aiInsights.desktopTask.human_summary}</p>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                onClick={() => submitMessage("Yes, go ahead")}
-                className="rounded-lg bg-teal-500 px-3 py-1 font-semibold text-slate-950 hover:bg-teal-400"
-              >
-                Yes, Go Ahead
-              </button>
-              <button
-                type="button"
-                onClick={() => submitMessage("No, cancel that")}
-                className="rounded-lg border border-slate-600 bg-slate-900 px-3 py-1 text-slate-200 hover:bg-slate-800"
-              >
-                No / Cancel
-              </button>
-            </div>
-          </div>
-        ) : null}
-
-        {/* Primary Voice Interface */}
+      {/* Central Voice Sanctuary Hero */}
+      <section className="flex flex-col items-center">
         <VoiceOrb
           state={orbState}
           recognitionSupported={speechCaps.recognitionSupported}
           micMuted={micMuted}
           voiceSessionActive={voiceSessionActive}
+          speechSourceLabel={speechSourceLabel}
           onToggleListen={handleToggleListen}
           interimTranscript={interimText}
         />
 
-        {speechNotice ? (
-          <div className="mb-3 flex items-center gap-2 rounded-xl border border-sky-400/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{speechNotice}</span>
-          </div>
-        ) : null}
+        {/* Minimal Frosted Voice Action Pill Bar */}
+        <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={handleToggleMute}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+              micMuted
+                ? "border-amber-400/50 bg-amber-500/15 text-amber-100"
+                : "border-white/10 bg-white/[0.04] text-slate-300 hover:border-teal-400/40"
+            }`}
+          >
+            {micMuted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5 text-teal-300" />}
+            {micMuted ? "Mic Muted" : "Mute Mic"}
+          </button>
 
-        {/* Conversation History */}
-        <div className="flex-1 space-y-3 overflow-y-auto rounded-xl border border-slate-800/80 bg-[#060d18]/70 p-4 min-h-[220px] max-h-[340px]">
-          {(activeSession?.messages || []).map((msg) => {
-            const isUser = msg.role === "user";
-            const isSystem = msg.role === "system";
-            return (
-              <div
-                key={msg.id}
-                className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}
-              >
-                <div
-                  className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
-                    isUser
-                      ? "bg-teal-500/20 text-teal-50 border border-teal-400/30"
-                      : isSystem
-                        ? "bg-amber-500/10 text-amber-100 border border-amber-400/25 text-xs"
-                        : "bg-slate-800/80 text-slate-100 border border-slate-700/70"
-                  }`}
-                >
-                  <p className="whitespace-pre-wrap">{msg.text}</p>
-                  {msg.meta?.clarificationNeeded ? (
-                    <div className="mt-1.5 inline-block rounded-md border border-amber-400/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-200">
-                      Clarification Needed Before Action
-                    </div>
-                  ) : null}
-                  {msg.meta?.providers?.length > 0 ? (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {msg.meta.providers.map((prov) => (
-                        <button
-                          key={prov.provider_id}
-                          type="button"
-                          onClick={() => onNavigateTab("care")}
-                          className="rounded-lg border border-teal-400/35 bg-teal-500/10 px-2.5 py-1 text-left text-[11px] text-teal-100 hover:bg-teal-500/20"
-                        >
-                          {prov.name} • ₹{prov.fee_inr} ({prov.next_available_days}d wait)
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                  {msg.meta?.downloadUrl ? (
-                    <a
-                      href={msg.meta.downloadUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      Download Clinical Handoff PDF ({msg.meta.pdfFilename || "1 page"})
-                    </a>
-                  ) : null}
-                  {!isUser && !isSystem ? (
-                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] text-slate-400">
-                      <button
-                        type="button"
-                        onClick={() => speakResponse(msg.text, msg.language || currentLang, { haltAutoResume: true })}
-                        className="inline-flex items-center gap-1 text-teal-300 hover:underline"
-                      >
-                        <Volume2 className="h-3 w-3" /> Replay
-                      </button>
-                      <span>• {msg.source || "aura"}</span>
-                      {msg.meta?.intent ? <span>• {msg.meta.intent}</span> : null}
-                      {msg.meta?.detectedIntents?.length > 1 ? (
-                        <span>• [{msg.meta.detectedIntents.join(", ")}]</span>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })}
-          <div ref={messagesEndRef} />
+          <button
+            type="button"
+            onClick={handleCancelOrInterrupt}
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-slate-300 transition hover:border-rose-400/45 hover:text-rose-100"
+          >
+            <Square className="h-3 w-3 text-rose-300" />
+            {orbState === "speaking" ? "Interrupt" : "Stop Voice"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (autoSpeak) stopSpeaking();
+              setAutoSpeak((v) => !v);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-slate-300 transition hover:border-teal-400/40"
+          >
+            {autoSpeak ? <Volume2 className="h-3.5 w-3.5 text-teal-300" /> : <VolumeX className="h-3.5 w-3.5 text-slate-400" />}
+            {autoSpeak ? "Voice Reply On" : "Voice Reply Muted"}
+          </button>
         </div>
 
-        {/* Optional Text Fallback Input */}
-        <form onSubmit={handleSend} className="mt-3">
-          <div className="mb-1 text-[10px] text-slate-400 uppercase tracking-wide">
-            Optional Text Fallback (Voice above is primary)
+        <p className="mt-2 text-[11px] text-slate-500">
+          {currentLangMeta.speechLocale} •{" "}
+          {langCaps.ttsVoiceAvailable
+            ? `Browser voice ready (${langCaps.voiceName})`
+            : aiInsights.cloudConsentGranted
+              ? "Gemini Cloud Voice ready"
+              : "Text-first locally (opt in to Gemini Voice if needed)"}
+        </p>
+      </section>
+
+      {speechNotice ? (
+        <div className="mt-3 flex items-center gap-2 rounded-2xl border border-sky-400/25 bg-sky-500/10 px-4 py-2 text-xs text-sky-200">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{speechNotice}</span>
+        </div>
+      ) : null}
+
+      {/* Inline Consent / Reflection / Desktop Action Prompts (Zero checkboxes; hidden unless active) */}
+      {aiInsights.screening?.active ? (
+        <div className="mt-3 rounded-2xl border border-teal-400/30 bg-teal-950/35 p-4 text-xs backdrop-blur">
+          <div className="flex items-center justify-between text-teal-200">
+            <span className="font-semibold uppercase">
+              {aiInsights.screening.instrument} Reflection ({aiInsights.screening.current_index + 1}/{aiInsights.screening.total_questions})
+            </span>
+            <span>Non-diagnostic • Speak or tap</span>
           </div>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              placeholder="Share what feels heavy, or tap the orb above to speak..."
-              className="flex-1 rounded-xl border border-slate-700 bg-slate-900/90 px-4 py-2.5 text-sm text-white placeholder-slate-400 focus:border-teal-400 focus:outline-none"
-            />
+          <p className="mt-1.5 text-sm text-white">{aiInsights.screening.current_question}</p>
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {SCREENING_ANSWERS.map((ans) => (
+              <button
+                key={ans.value}
+                type="button"
+                onClick={() => handleAnswerScreening(ans.value)}
+                className="rounded-full border border-teal-400/35 bg-teal-500/15 px-3 py-1 text-[11px] font-medium text-teal-100 hover:bg-teal-500/30"
+              >
+                {ans.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {showConsentPrompt ? (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-400/30 bg-amber-950/25 px-4 py-3 text-xs text-amber-100 backdrop-blur">
+          <div className="max-w-lg">
+            <div className="font-semibold text-amber-200">
+              Informed Cloud AI Consent
+            </div>
+            <p className="mt-0.5 text-slate-300">
+              {pendingCloudVoiceReply
+                ? `Your browser has no native ${currentLangMeta.label} (${currentLangMeta.speechLocale}) voice. Allow Gemini Cloud Voice & AI (privacy protected) to hear responses spoken clearly.`
+                : "Sensitive health details stay strictly on this device unless you consent to Gemini / OpenAI assistance."}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
             <button
-              type="submit"
-              disabled={!inputText.trim() || orbState === "thinking"}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-teal-400 disabled:opacity-45"
+              type="button"
+              onClick={() => handleCloudConsent(true)}
+              className="rounded-full bg-teal-400 px-3.5 py-1.5 font-semibold text-slate-950 hover:bg-teal-300"
             >
-              <Send className="h-4 w-4" />
-              Send
+              Allow Consented Cloud AI
+            </button>
+            <button
+              type="button"
+              onClick={() => handleCloudConsent(false)}
+              className="rounded-full border border-white/15 bg-slate-900/70 px-3.5 py-1.5 text-slate-200 hover:bg-slate-800"
+            >
+              Keep Strictly Local
             </button>
           </div>
-        </form>
-      </section>
+        </div>
+      ) : null}
+
+      {aiInsights.desktopTask && ["proposed", "paused", "running"].includes(aiInsights.desktopTask.state) ? (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-sky-400/30 bg-sky-950/30 px-4 py-3 text-xs text-sky-100 backdrop-blur">
+          <div>
+            <div className="flex items-center gap-1.5 font-semibold text-sky-200">
+              <MonitorCheck className="h-4 w-4" />
+              Desktop Consent Request ({aiInsights.desktopTask.state})
+            </div>
+            <p className="mt-0.5 text-slate-200">{aiInsights.desktopTask.human_summary}</p>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => submitMessage("Yes, go ahead")}
+              className="rounded-full bg-teal-400 px-3.5 py-1.5 font-semibold text-slate-950 hover:bg-teal-300"
+            >
+              Yes, Go Ahead
+            </button>
+            <button
+              type="button"
+              onClick={() => submitMessage("No, cancel that")}
+              className="rounded-full border border-white/15 bg-slate-900/70 px-3.5 py-1.5 text-slate-200 hover:bg-slate-800"
+            >
+              No / Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Breathable Floating Conversation Stream */}
+      <div className="mt-4 max-h-[340px] min-h-[160px] space-y-3 overflow-y-auto px-1 py-2">
+        {(activeSession?.messages || []).map((msg) => {
+          const isUser = msg.role === "user";
+          const isSystem = msg.role === "system";
+          const hasEmpathyTags =
+            !isUser &&
+            !isSystem &&
+            ((msg.meta?.emotionalConcerns?.length || 0) > 0 || (msg.meta?.practicalStressors?.length || 0) > 0);
+          return (
+            <div key={msg.id} className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}>
+              <div
+                className={`max-w-[85%] rounded-3xl px-4 py-3 text-sm leading-relaxed ${
+                  isUser
+                    ? "border border-teal-400/25 bg-teal-500/15 text-teal-50"
+                    : isSystem
+                      ? "border border-amber-400/20 bg-amber-500/10 text-xs text-amber-100"
+                      : "border border-white/5 bg-white/[0.04] text-slate-100"
+                }`}
+              >
+                <p className="whitespace-pre-wrap">{msg.text}</p>
+
+                {msg.meta?.clarificationNeeded ? (
+                  <div className="mt-2 inline-block rounded-full border border-amber-400/35 bg-amber-500/10 px-2.5 py-0.5 text-[10px] font-medium text-amber-200">
+                    Clarification Needed Before Action
+                  </div>
+                ) : null}
+
+                {hasEmpathyTags ? (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {(msg.meta.emotionalConcerns || []).map((c) => (
+                      <span
+                        key={`em_${c}`}
+                        className="rounded-full border border-teal-400/25 bg-teal-500/10 px-2 py-0.5 text-[10px] text-teal-200"
+                      >
+                        {c.replace(/_/g, " ")}
+                      </span>
+                    ))}
+                    {(msg.meta.practicalStressors || []).map((s) => (
+                      <span
+                        key={`st_${s}`}
+                        className="rounded-full border border-indigo-400/25 bg-indigo-500/10 px-2 py-0.5 text-[10px] text-indigo-200"
+                      >
+                        {s.replace(/_/g, " ")}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+
+                {msg.meta?.personalizedActivity ? (
+                  <p className="mt-2 rounded-2xl border border-emerald-400/20 bg-emerald-950/25 px-3 py-1.5 text-xs text-emerald-100">
+                    <strong className="text-emerald-200">Personalized Step:</strong> {msg.meta.personalizedActivity}
+                  </p>
+                ) : null}
+
+                {msg.meta?.providers?.length > 0 ? (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {msg.meta.providers.map((prov) => (
+                      <button
+                        key={prov.provider_id}
+                        type="button"
+                        onClick={() => onNavigateTab("care")}
+                        className="rounded-full border border-teal-400/30 bg-teal-500/10 px-3 py-1 text-left text-[11px] text-teal-100 hover:bg-teal-500/20"
+                      >
+                        {prov.name} • ₹{prov.fee_inr} ({prov.next_available_days}d wait)
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+
+                {msg.meta?.downloadUrl ? (
+                  <a
+                    href={msg.meta.downloadUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-emerald-400 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-300"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Download 1-Page Clinical Summary PDF
+                  </a>
+                ) : null}
+
+                {!isUser && !isSystem ? (
+                  <div className="mt-2 flex items-center gap-3 text-[11px] text-slate-400">
+                    <button
+                      type="button"
+                      onClick={() => speakResponse(msg.spokenText || msg.text, msg.language || currentLang)}
+                      className="inline-flex items-center gap-1 text-teal-300 hover:text-teal-200"
+                    >
+                      <Volume2 className="h-3 w-3" /> Listen
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+        <div ref={messagesEndRef} />
+      </div>
+
+      {/* Optional Minimal Text Input Pill */}
+      <form
+        onSubmit={handleSend}
+        className="mt-3 flex items-center gap-2 rounded-full border border-white/10 bg-slate-900/70 px-3 py-1.5 backdrop-blur-md focus-within:border-teal-400/45"
+      >
+        <input
+          type="text"
+          value={inputText}
+          onChange={(e) => setInputText(e.target.value)}
+          placeholder="Speak above, or share what feels heavy in text..."
+          className="flex-1 bg-transparent px-3 py-2 text-sm text-white placeholder-slate-400 focus:outline-none"
+        />
+        <button
+          type="submit"
+          disabled={!inputText.trim() || orbState === "thinking"}
+          aria-label="Send message"
+          className="inline-flex h-9 items-center gap-1.5 rounded-full bg-teal-400 px-4 text-xs font-semibold text-slate-950 transition hover:bg-teal-300 disabled:opacity-40"
+        >
+          <Send className="h-3.5 w-3.5" />
+          Send
+        </button>
+      </form>
+
+      {/* Hidden Slide-Over Drawer for Sessions, Reflections & Secondary Care Context */}
+      {toolsDrawerOpen ? (
+        <div className="fixed inset-0 z-40 flex justify-start bg-slate-950/65 backdrop-blur-sm">
+          <div className="flex h-full w-full max-w-sm flex-col gap-4 overflow-y-auto border-r border-white/10 bg-[#071121] p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div>
+                <h2 className="text-sm font-semibold text-white">Sessions &amp; Care Tools</h2>
+                <p className="text-[11px] text-slate-400">
+                  Local ID: <span className="font-mono text-teal-300">{activeSession?.sessionId}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setToolsDrawerOpen(false)}
+                aria-label="Close sessions drawer"
+                className="rounded-full p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Anonymous Sessions */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-teal-200">Anonymous Sessions</span>
+                <button
+                  type="button"
+                  onClick={() => onNewSession()}
+                  className="inline-flex items-center gap-1 rounded-full bg-teal-500/20 px-2.5 py-1 text-xs font-medium text-teal-200 hover:bg-teal-500/30"
+                >
+                  <Plus className="h-3.5 w-3.5" /> New
+                </button>
+              </div>
+              <input
+                type="text"
+                value={activeSession?.patientAlias || ""}
+                onChange={(e) => onUpdateAlias(e.target.value)}
+                placeholder="Optional local alias (e.g., Meera)"
+                className="w-full rounded-xl border border-slate-700/80 bg-slate-900/70 px-3 py-2 text-xs text-slate-100 focus:border-teal-400 focus:outline-none"
+              />
+              <div className="max-h-44 space-y-1.5 overflow-y-auto">
+                {sessions.map((s) => {
+                  const active = s.sessionId === activeSession?.sessionId;
+                  return (
+                    <div
+                      key={s.sessionId}
+                      className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs ${
+                        active
+                          ? "border-teal-400/50 bg-teal-500/15 text-teal-100"
+                          : "border-slate-800 bg-slate-900/40 text-slate-300"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectSession(s.sessionId);
+                          setToolsDrawerOpen(false);
+                        }}
+                        className="flex flex-1 items-center gap-2 text-left"
+                      >
+                        <MessageSquare className="h-3.5 w-3.5 shrink-0 text-teal-300" />
+                        <span className="truncate font-medium">{s.label}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteSession(s.sessionId)}
+                        aria-label={`Delete ${s.label}`}
+                        className="ml-2 rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Optional Self Check-Ins & Communication Style */}
+            <div className="space-y-2 rounded-2xl border border-white/10 bg-white/[0.03] p-3.5 text-xs">
+              <div className="flex items-center gap-1.5 font-semibold text-teal-200">
+                <ClipboardList className="h-4 w-4" />
+                Optional Reflection &amp; Pace
+              </div>
+              <p className="text-[11px] text-slate-300">
+                Pace: <strong className="text-teal-200">{DISC_LABELS[aiInsights.discStyle] || aiInsights.discStyle}</strong>
+              </p>
+              {services?.ai?.available ? (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleStartScreening("phq9")}
+                    className="rounded-full border border-teal-400/35 bg-teal-500/15 px-3 py-1 text-[11px] font-medium text-teal-100 hover:bg-teal-500/25"
+                  >
+                    PHQ-9 Check-In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleStartScreening("gad7")}
+                    className="rounded-full border border-cyan-400/35 bg-cyan-500/15 px-3 py-1 text-[11px] font-medium text-cyan-100 hover:bg-cyan-500/25"
+                  >
+                    GAD-7 Check-In
+                  </button>
+                </div>
+              ) : null}
+            </div>
+
+            {/* SafeBridge Cue */}
+            {nextContext?.next_activity ? (
+              <div className="rounded-2xl border border-cyan-500/25 bg-cyan-950/25 p-3.5 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold text-cyan-200">
+                  <Sparkles className="h-4 w-4" />
+                  SafeBridge Next Cue
+                </div>
+                <p className="mt-1 text-slate-200">{nextContext.conversation_prompt}</p>
+                {nextContext.reminder_time ? (
+                  <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-cyan-500/15 px-2 py-0.5 text-[11px] text-cyan-200">
+                    <Moon className="h-3 w-3" /> {nextContext.reminder_time}
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsDrawerOpen(false);
+                    onNavigateTab("safebridge");
+                  }}
+                  className="mt-2 block text-teal-300 underline hover:text-teal-200"
+                >
+                  Open SafeBridge Plan
+                </button>
+              </div>
+            ) : null}
+
+            {/* Support Shortcut */}
+            <button
+              type="button"
+              onClick={() => {
+                setToolsDrawerOpen(false);
+                onOpenEscalation([], "Immediate support requested from Sanctuary.");
+              }}
+              className="mt-auto inline-flex items-center justify-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-4 py-2 text-xs font-medium text-rose-100 hover:bg-rose-500/25"
+            >
+              <ShieldAlert className="h-3.5 w-3.5" /> Confidential Support 14416
+            </button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

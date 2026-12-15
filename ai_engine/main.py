@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 
 from ai_engine.config import (
     DEFAULT_GEMINI_MODEL,
+    GEMINI_TTS_MODELS,
     SERVICE_NAME,
     SERVICE_VERSION,
     SUPPORTED_LANGUAGES,
@@ -24,6 +25,8 @@ from ai_engine.schemas import (
     RespondResponse,
     ScreeningAnswerRequest,
     ScreeningStartRequest,
+    TtsRequest,
+    TtsResponse,
     WaitMentoringRequest,
     WaitMentoringResponse,
 )
@@ -62,6 +65,7 @@ def ai_health() -> dict[str, Any]:
         "gemini_configured": g_configured,
         "openai_configured": o_configured,
         "openai_model": orchestrator.gemini.openai.model,
+        "tts_models": list(GEMINI_TTS_MODELS),
         "fallback_mode": not (g_configured or o_configured),
         "last_provider_used": orchestrator.gemini.last_provider_used,
         "last_fallback_reason": orchestrator.gemini.last_fallback_reason,
@@ -84,6 +88,12 @@ def verify_gemini_connectivity() -> dict[str, Any]:
 def set_cloud_consent(payload: CloudConsentRequest) -> CloudConsentResponse:
     """Explicitly grant or revoke informed consent for cloud AI transmission of sensitive context."""
     return orchestrator.set_cloud_consent(payload.session_id, payload.cloud_ai_consent)
+
+
+@router.post("/tts", response_model=TtsResponse)
+def synthesize_speech(payload: TtsRequest) -> TtsResponse:
+    """Synthesize regional speech (en, hi, kn, te, ta) with Gemini TTS strictly after consent."""
+    return orchestrator.synthesize_speech(payload)
 
 
 @router.post("/respond", response_model=RespondResponse)

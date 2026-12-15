@@ -21,6 +21,11 @@ GEMINI_FALLBACK_MODELS: tuple[str, ...] = (
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
 )
+DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
+GEMINI_TTS_MODELS: tuple[str, ...] = (
+    "gemini-3.8-flash-lite-tts",
+    "gemini-3.8-flash-tts",
+)
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 OPENAI_FALLBACK_MODELS: tuple[str, ...] = (
     "gpt-4o-mini",

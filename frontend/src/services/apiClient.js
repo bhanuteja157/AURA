@@ -205,6 +205,20 @@ export function createAuraApi(endpointsState) {
       });
     },
 
+    synthesizeSpeech({ sessionId, text, language = "en", cloudConsent = null, voice = "Kore" }) {
+      return requestJson(aiBase, aiPath("/tts"), {
+        method: "POST",
+        body: {
+          session_id: sessionId,
+          text,
+          language,
+          cloud_consent: cloudConsent,
+          voice,
+        },
+        service: "ai_engine (8000)",
+      });
+    },
+
     startScreening({ sessionId, instrument = "phq9", language = "en" }) {
       return requestJson(aiBase, aiPath("/screening/start"), {
         method: "POST",

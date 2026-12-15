@@ -9,52 +9,91 @@
     font-family: "Inter", "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     background-color: #060d18;
     color: #e2e8f0;
+    overflow-x: hidden;
   }
 }
 
 @keyframes aura-breathe {
   0%, 100% {
     transform: scale(1);
-    box-shadow: 0 0 36px rgba(45, 212, 191, 0.22), inset 0 0 28px rgba(45, 212, 191, 0.18);
+    box-shadow: 0 0 42px rgba(45, 212, 191, 0.22), inset 0 0 32px rgba(45, 212, 191, 0.16);
   }
   50% {
-    transform: scale(1.055);
-    box-shadow: 0 0 58px rgba(45, 212, 191, 0.38), inset 0 0 38px rgba(94, 234, 212, 0.26);
+    transform: scale(1.048);
+    box-shadow: 0 0 68px rgba(45, 212, 191, 0.36), inset 0 0 44px rgba(94, 234, 212, 0.24);
   }
 }
 
 @keyframes aura-listen {
   0%, 100% {
     transform: scale(1.02);
-    box-shadow: 0 0 42px rgba(56, 189, 248, 0.35), 0 0 80px rgba(45, 212, 191, 0.2);
+    box-shadow: 0 0 54px rgba(56, 189, 248, 0.42), 0 0 96px rgba(45, 212, 191, 0.25);
   }
   50% {
-    transform: scale(1.1);
-    box-shadow: 0 0 68px rgba(56, 189, 248, 0.55), 0 0 110px rgba(45, 212, 191, 0.32);
+    transform: scale(1.095);
+    box-shadow: 0 0 82px rgba(56, 189, 248, 0.62), 0 0 132px rgba(45, 212, 191, 0.36);
+  }
+}
+
+@keyframes aura-think {
+  0% {
+    transform: scale(1.0) rotate(0deg);
+    box-shadow: 0 0 46px rgba(45, 212, 191, 0.3), 0 0 84px rgba(129, 140, 248, 0.22);
+  }
+  50% {
+    transform: scale(1.045) rotate(180deg);
+    box-shadow: 0 0 64px rgba(129, 140, 248, 0.42), 0 0 104px rgba(45, 212, 191, 0.28);
+  }
+  100% {
+    transform: scale(1.0) rotate(360deg);
+    box-shadow: 0 0 46px rgba(45, 212, 191, 0.3), 0 0 84px rgba(129, 140, 248, 0.22);
   }
 }
 
 @keyframes aura-speak {
   0%, 100% {
-    transform: scale(1.01);
-    box-shadow: 0 0 40px rgba(45, 212, 191, 0.32);
+    transform: scale(1.02);
+    box-shadow: 0 0 48px rgba(52, 211, 153, 0.38), 0 0 96px rgba(45, 212, 191, 0.22);
   }
-  50% {
-    transform: scale(1.08);
-    box-shadow: 0 0 72px rgba(94, 234, 212, 0.5);
+  35% {
+    transform: scale(1.085);
+    box-shadow: 0 0 84px rgba(52, 211, 153, 0.56), 0 0 128px rgba(45, 212, 191, 0.36);
+  }
+  70% {
+    transform: scale(1.045);
+    box-shadow: 0 0 62px rgba(45, 212, 191, 0.44), 0 0 108px rgba(56, 189, 248, 0.26);
+  }
+}
+
+@keyframes aura-halo-pulse {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.58;
+  }
+  100% {
+    transform: scale(1.36);
+    opacity: 0;
   }
 }
 
 .orb-idle {
-  animation: aura-breathe 5.4s ease-in-out infinite;
+  animation: aura-breathe 5.6s ease-in-out infinite;
 }
 
 .orb-listening {
   animation: aura-listen 1.6s ease-in-out infinite;
 }
 
+.orb-thinking {
+  animation: aura-think 4.2s linear infinite;
+}
+
 .orb-speaking {
-  animation: aura-speak 1.2s ease-in-out infinite;
+  animation: aura-speak 1.15s ease-in-out infinite;
+}
+
+.orb-halo-pulse {
+  animation: aura-halo-pulse 2.2s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
 }
 
 /* Subtle custom scrollbar matching dark navy + soft teal palette */
@@ -63,12 +102,12 @@
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.45);
+  background: rgba(15, 23, 42, 0.35);
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(45, 212, 191, 0.28);
+  background: rgba(45, 212, 191, 0.25);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(45, 212, 191, 0.48);
+  background: rgba(45, 212, 191, 0.45);
 }

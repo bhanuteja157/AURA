@@ -223,3 +223,34 @@ class StructuredGeminiTurn(BaseModel):
         default=None,
         description="At most ONE gentle open question to gather context if helpful.",
     )
+
+
+class TtsRequest(BaseModel):
+    """Request for consent-gated server-side Gemini text-to-speech synthesis."""
+
+    session_id: str | None = Field(default=None, max_length=128)
+    text: str = Field(min_length=1, max_length=1500)
+    language: LanguageCode = "en"
+    cloud_consent: bool | None = None
+    voice: str = Field(default="Kore", max_length=64)
+    style: str = Field(
+        default="warm, calm, compassionate, natural conversational pacing",
+        max_length=160,
+    )
+
+
+class TtsResponse(BaseModel):
+    """Result of consent-gated Gemini TTS audio synthesis."""
+
+    available: bool
+    session_id: str
+    language: LanguageCode
+    provider: str = "local_only"  # "gemini_tts" | "local_only"
+    model: str | None = None
+    mime_type: str | None = None
+    audio_base64: str | None = None
+    consent_required: bool = False
+    consent_granted: bool = False
+    reason: str | None = None
+    latency_ms: float | None = None
+    timestamp: str

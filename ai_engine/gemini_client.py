@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from ai_engine.config import (
     GEMINI_FALLBACK_MODELS,
+    GEMINI_TTS_MODELS,
     get_gemini_api_key,
     get_gemini_model,
 )
@@ -39,6 +40,18 @@ class ProviderGenerationOutcome:
     gemini_used: bool
     openai_used: bool
     fallback_reason: str | None
+    latency_ms: float
+
+
+@dataclass
+class TtsSynthesisOutcome:
+    """Result of server-side Gemini TTS audio synthesis."""
+
+    available: bool
+    model_used: str | None
+    mime_type: str | None
+    audio_base64: str | None
+    reason: str | None
     latency_ms: float
 
 
@@ -390,3 +403,121 @@ class GeminiClient:
             "reason": None if g_turn is not None else (g_err or "fallback_triggered"),
             "openai_fallback": openai_status,
         }
+
+    def synthesize_speech(
+        self,
+        *,
+        text: str,
+        language: LanguageCode = "en",
+        voice: str = "Kore",
+        style: str = "warm, calm, compassionate, natural conversational pacing",
+    ) -> TtsSynthesisOutcome:
+        """Synthesize natural regional speech (WAV) using supported Gemini 3.8 TTS models."""
+        started = time.perf_counter()
+        if not self.is_configured():
+            return TtsSynthesisOutcome(
+                available=False,
+                model_used=None,
+                mime_type=None,
+                audio_base64=None,
+                reason="no_api_key",
+                latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+            )
+
+        clean_text = sanitize_user_text_for_llm(text)[:1200].strip()
+        if not clean_text:
+            return TtsSynthesisOutcome(
+                available=False,
+                model_used=None,
+                mime_type=None,
+                audio_base64=None,
+                reason="empty_text",
+                latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+            )
+
+        key = self._explicit_api_key if self._explicit_api_key is not None else get_gemini_api_key()
+        try:
+            if self._client_factory is not None:
+                tts_client = self._client_factory(key or "")
+            else:
+                from google import genai
+                from google.genai import types
+
+                tts_client = genai.Client(
+                    api_key=key,
+                    http_options=types.HttpOptions(
+                        api_version="v1beta",
+                        timeout=max(self._timeout_ms, 15000),
+                        retry_options=types.HttpRetryOptions(attempts=1),
+                    ),
+                )
+        except Exception as exc:
+            return TtsSynthesisOutcome(
+                available=False,
+                model_used=None,
+                mime_type=None,
+                audio_base64=None,
+                reason=f"tts_client_error:{type(exc).__name__}",
+                latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+            )
+
+        lang_name = _LANG_NAMES.get(language, "English")
+        tts_style = f"{style}; speak clearly in natural {lang_name}"
+        last_err: str | None = None
+        now = time.monotonic()
+
+        for candidate in GEMINI_TTS_MODELS:
+            if self._unhealthy_until.get(candidate, 0.0) > now:
+                continue
+            try:
+                interaction = tts_client.interactions.create(
+                    model=candidate,
+                    input=[
+                        {
+                            "type": "user_input",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": clean_text,
+                                    "annotations": [
+                                        {
+                                            "type": "speech_metadata",
+                                            "style": tts_style,
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                    response_format={"type": "audio"},
+                    generation_config={"speech_config": [{"voice": voice}]},
+                )
+                audio_block = getattr(interaction, "output_audio", None)
+                b64_data = getattr(audio_block, "data", None) if audio_block is not None else None
+                mime = getattr(audio_block, "mime_type", None) or "audio/wav"
+                if b64_data:
+                    return TtsSynthesisOutcome(
+                        available=True,
+                        model_used=candidate,
+                        mime_type=mime,
+                        audio_base64=b64_data,
+                        reason=None,
+                        latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                    )
+                last_err = f"empty_audio:{candidate}"
+            except Exception as exc:
+                err_name = type(exc).__name__
+                err_lower = str(exc).lower()
+                if any(tok in err_lower for tok in ("404", "not found", "429", "503", "resource_exhausted", "unavailable", "quota")):
+                    self._unhealthy_until[candidate] = time.monotonic() + 120.0
+                logger.warning("Gemini TTS model %s failed (%s)", candidate, err_name)
+                last_err = f"tts_error:{err_name}"
+
+        return TtsSynthesisOutcome(
+            available=False,
+            model_used=GEMINI_TTS_MODELS[0],
+            mime_type=None,
+            audio_base64=None,
+            reason=last_err or "tts_unavailable",
+            latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+        )

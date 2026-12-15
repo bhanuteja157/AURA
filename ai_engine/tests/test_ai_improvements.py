@@ -401,3 +401,54 @@ def test_informed_consent_blocks_unconsented_sensitive_patient_data(ai_unified_e
     assert classify_permission_utterance("हाँ, करो") == "approve"
     assert classify_permission_utterance("नहीं") == "reject"
 
+
+def test_gemini_tts_requires_consent_and_falls_back_across_tts_models(ai_unified_env: TestClient) -> None:
+    import base64
+
+    tts_calls: list[dict[str, Any]] = []
+    sample_wav_b64 = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt ").decode("ascii")
+
+    class FakeTtsInteractions:
+        def create(self, **kwargs: Any) -> Any:
+            tts_calls.append(kwargs)
+            if kwargs["model"] == "gemini-3.8-flash-lite-tts":
+                raise RuntimeError("503 temporary load")
+            return SimpleNamespace(
+                output_audio=SimpleNamespace(data=sample_wav_b64, mime_type="audio/wav")
+            )
+
+    orchestrator.gemini = GeminiClient(
+        api_key="test-tts-key",
+        client_factory=lambda _k: SimpleNamespace(interactions=FakeTtsInteractions()),
+    )
+    sid = "tts_consent_sess"
+    # 1. Unconsented TTS MUST NOT invoke Gemini cloud TTS.
+    blocked = ai_unified_env.post(
+        "/api/ai/tts",
+        json={"session_id": sid, "text": "ನಮಸ್ಕಾರ, ನಿಧಾನವಾಗಿ ಉಸಿರು ತೆಗೆದುಕೊಳ್ಳಿ.", "language": "kn"},
+    ).json()
+    assert blocked["available"] is False
+    assert blocked["consent_required"] is True
+    assert blocked["provider"] == "local_only"
+    assert len(tts_calls) == 0
+
+    # 2. Once consented, Gemini TTS synthesizes regional audio cleanly and fails over to backup TTS model.
+    ok = ai_unified_env.post(
+        "/api/ai/tts",
+        json={
+            "session_id": sid,
+            "text": "ನಮಸ್ಕಾರ, ನಿಧಾನವಾಗಿ ಉಸಿರು ತೆಗೆದುಕೊಳ್ಳಿ.",
+            "language": "kn",
+            "cloud_consent": True,
+        },
+    ).json()
+    assert ok["available"] is True
+    assert ok["consent_granted"] is True
+    assert ok["consent_required"] is False
+    assert ok["provider"] == "gemini_tts"
+    assert ok["model"] == "gemini-3.8-flash-tts"
+    assert ok["mime_type"] == "audio/wav"
+    assert ok["audio_base64"] == sample_wav_b64
+    assert len(tts_calls) == 2
+
+
