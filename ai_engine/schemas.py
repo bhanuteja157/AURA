@@ -10,6 +10,60 @@ from pydantic import BaseModel, Field
 LanguageCode = Literal["en", "kn", "te", "hi", "ta"]
 DiscStyle = Literal["D", "I", "S", "C"]
 RiskLevel = Literal["low", "moderate", "urgent", "crisis"]
+AllowedPageId = Literal[
+    "home",
+    "talk",
+    "care",
+    "safebridge",
+    "resources",
+    "desktop",
+    "handoff",
+    "settings",
+    "cloak",
+]
+AllowedWebsiteActionName = Literal[
+    "navigate_page",
+    "discover_providers",
+    "prepare_appointment",
+    "confirm_appointment",
+    "list_appointments",
+    "cancel_appointment",
+    "reschedule_appointment",
+    "get_safebridge_plan",
+    "record_daily_checkin",
+    "start_screening",
+    "prepare_clinical_handoff",
+    "open_wellbeing_resource",
+    "activate_quick_cloak",
+]
+
+
+class WebsiteUiAction(BaseModel):
+    """Validated structured UI / website action emitted to the frontend."""
+
+    action: AllowedWebsiteActionName
+    target_page: AllowedPageId | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    status: Literal["executed", "proposed", "awaiting_confirmation", "failed", "blocked"] = "executed"
+    message: str = ""
+    data: dict[str, Any] | None = None
+
+
+class PendingConfirmationSummary(BaseModel):
+    """Explicit confirmation payload for sensitive healthcare or desktop changes."""
+
+    kind: Literal[
+        "confirm_appointment",
+        "cancel_appointment",
+        "reschedule_appointment",
+        "clinical_handoff",
+        "desktop_task",
+    ]
+    title: str
+    summary: str
+    confirm_prompt: str
+    target_id: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
 
 
 class ScreeningProgress(BaseModel):
@@ -105,6 +159,10 @@ class RespondResponse(BaseModel):
     session_timer: dict[str, Any] | None = None
     safebridge: SafeBridgeReferralPayload | None = None
     healthcare_data: dict[str, Any] | None = None
+    navigation_target: AllowedPageId | None = None
+    ui_actions: list[WebsiteUiAction] = Field(default_factory=list)
+    action_results: list[dict[str, Any]] = Field(default_factory=list)
+    pending_confirmation: PendingConfirmationSummary | None = None
     gemini_used: bool = False
     openai_used: bool = False
     provider_used: str = "local_offline"
@@ -222,6 +280,18 @@ class StructuredGeminiTurn(BaseModel):
     follow_up_question: str | None = Field(
         default=None,
         description="At most ONE gentle open question to gather context if helpful.",
+    )
+    target_page: str | None = Field(
+        default=None,
+        description="Optional validated page ID: home, talk, care, safebridge, resources, desktop, handoff, settings, cloak, or null.",
+    )
+    website_action: str | None = Field(
+        default=None,
+        description="Optional allowed website action (navigate_page, discover_providers, prepare_appointment, confirm_appointment, list_appointments, cancel_appointment, reschedule_appointment, get_safebridge_plan, record_daily_checkin, start_screening, prepare_clinical_handoff, open_wellbeing_resource, activate_quick_cloak) or null.",
+    )
+    action_params: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Optional validated filters such as category, city, max_fee, mode, language, provider_name, preferred_date.",
     )
 
 

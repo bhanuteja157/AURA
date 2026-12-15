@@ -58,6 +58,9 @@ export default function SanctuaryChat({
   onOpenEscalation,
   onNavigateTab,
   onPlanSelected,
+  onAgentResponse,
+  actionBanner,
+  pendingConfirmation,
 }) {
   const [inputText, setInputText] = useState("");
   const [interimText, setInterimText] = useState("");
@@ -163,7 +166,9 @@ export default function SanctuaryChat({
     return () => {
       clearScheduledResume();
       stopSpeechRecognition(recognitionRef.current, { abort: true });
-      stopSpeaking();
+      if (!navigatingAwayRef.current) {
+        stopSpeaking();
+      }
     };
   }, [clearScheduledResume]);
 
@@ -221,6 +226,7 @@ export default function SanctuaryChat({
   }, [api, services?.healthcare?.available, services?.desktop?.available, services?.ai?.available, activeSession?.sessionId]);
 
   const submitMessageRef = useRef(null);
+  const navigatingAwayRef = useRef(false);
 
   const beginListening = useCallback(
     (langOverride = null) => {
@@ -441,6 +447,10 @@ export default function SanctuaryChat({
         aiRes.risk_level === "urgent" ||
         Boolean(aiRes.safebridge?.escalated);
 
+      if (aiRes.navigation_target && aiRes.navigation_target !== "talk") {
+        navigatingAwayRef.current = true;
+      }
+
       if (isCrisisOrUrgent) {
         setVoiceSessionActive(false);
         voiceSessionRef.current = false;
@@ -450,12 +460,14 @@ export default function SanctuaryChat({
           "Immediate confidential human support (Tele-MANAS 14416 / Emergency 112). Nonessential desktop tasks were paused for your safety."
         );
         speakResponse(spokenText, respLang, { haltAutoResume: true, consentOverride: granted });
+        onAgentResponse?.(aiRes);
         return;
       }
 
       speakResponse(spokenText, respLang, { consentOverride: granted });
+      onAgentResponse?.(aiRes);
     },
-    [api, onAppendMessage, onOpenEscalation, onPlanSelected, onSetLanguage, speakResponse]
+    [api, onAgentResponse, onAppendMessage, onOpenEscalation, onPlanSelected, onSetLanguage, speakResponse]
   );
 
   const submitMessage = useCallback(
@@ -923,6 +935,44 @@ export default function SanctuaryChat({
 
           {/* Alerts / Consents / Reflections (Hidden unless triggered) */}
           <div className="mt-3 space-y-2.5">
+            {actionBanner?.message ? (
+              <div
+                className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs ${
+                  actionBanner.failed
+                    ? "border-rose-300 bg-rose-50 text-rose-900"
+                    : "border-[#CBD5CC] bg-[#F2F6F2] text-[#1F4D36]"
+                }`}
+              >
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{actionBanner.message}</span>
+              </div>
+            ) : null}
+
+            {pendingConfirmation ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-950">
+                <div>
+                  <div className="font-semibold">{pendingConfirmation.title}</div>
+                  <div className="text-amber-900">{pendingConfirmation.confirm_prompt}</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => submitMessage("Yes, confirm")}
+                    className="rounded-lg bg-[#1F4D36] px-3 py-1 font-medium text-white hover:bg-[#173A28] cursor-pointer"
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => submitMessage("Cancel")}
+                    className="rounded-lg border border-amber-300 bg-white px-3 py-1 font-medium text-amber-900 hover:bg-amber-100 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
             {speechNotice ? (
               <div className="flex items-center gap-2 rounded-xl border border-[#CBD5CC] bg-[#F2F6F2] px-3.5 py-2 text-xs text-[#1F2923]">
                 <AlertCircle className="h-4 w-4 shrink-0 text-[#1F4D36]" />

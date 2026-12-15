@@ -30,7 +30,9 @@ from healthcare.db import check_db_health, get_connection, init_db
 from healthcare.models import (
     ActivityStateResponse,
     ActivityStateUpdateRequest,
+    AppointmentCancelRequest,
     AppointmentCreateRequest,
+    AppointmentRescheduleRequest,
     AppointmentResponse,
     AppointmentUpdateRequest,
     CheckinRequest,
@@ -231,8 +233,61 @@ def get_ai_healthcare_bridge() -> dict[str, Any]:
         req = AppointmentCreateRequest(**payload_dict)
         return create_appointment(req).model_dump()
 
-    def list_session_appointments(session_id: str) -> dict[str, Any]:
-        return list_appointments(session_id=session_id, patient_id=None)
+    def list_session_appointments(
+        session_id: str,
+        *,
+        include_cancelled: bool = True,
+    ) -> dict[str, Any]:
+        return list_appointments(
+            session_id=session_id,
+            patient_id=None,
+            include_cancelled=include_cancelled,
+        )
+
+    def get_single_appointment(
+        appointment_id: str,
+        *,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        return get_appointment_detail(appointment_id=appointment_id, session_id=session_id).model_dump()
+
+    def cancel_session_appointment(
+        appointment_id: str,
+        *,
+        session_id: str | None = None,
+        confirmed: bool = True,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        req = AppointmentCancelRequest(session_id=session_id, confirmed=confirmed, reason=reason)
+        return cancel_appointment(appointment_id=appointment_id, payload=req).model_dump()
+
+    def reschedule_session_appointment(
+        appointment_id: str,
+        *,
+        session_id: str | None = None,
+        scheduled_date: str | None = None,
+        consultation_mode: str | None = None,
+        provider_id: str | None = None,
+        confirmed: bool = True,
+    ) -> dict[str, Any]:
+        req = AppointmentRescheduleRequest(
+            session_id=session_id,
+            scheduled_date=scheduled_date,
+            consultation_mode=consultation_mode,  # type: ignore[arg-type]
+            provider_id=provider_id,
+            confirmed=confirmed,
+        )
+        return reschedule_appointment(appointment_id=appointment_id, payload=req).model_dump()
+
+    def find_earlier_appointments(
+        appointment_id: str,
+        *,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        return get_earlier_appointment_options(appointment_id=appointment_id, session_id=session_id)
+
+    def get_session_safebridge(session_id: str) -> dict[str, Any]:
+        return get_safebridge_by_session(session_id=session_id)
 
     def get_next_activity(
         session_id: str,
@@ -269,6 +324,11 @@ def get_ai_healthcare_bridge() -> dict[str, Any]:
         "discover_providers": discover_providers,
         "book_appointment": book_appointment,
         "list_appointments": list_session_appointments,
+        "get_appointment": get_single_appointment,
+        "cancel_appointment": cancel_session_appointment,
+        "reschedule_appointment": reschedule_session_appointment,
+        "find_earlier_appointments": find_earlier_appointments,
+        "get_session_safebridge": get_session_safebridge,
         "get_next_activity": get_next_activity,
         "update_activity_state": update_activity,
         "record_checkin": submit_checkin,
@@ -574,10 +634,49 @@ def create_appointment(payload: AppointmentCreateRequest) -> AppointmentResponse
     )
 
 
+def _assert_appointment_access(row: Any, session_id: str | None) -> None:
+    """Enforce session ownership when session_id is supplied for appointment access."""
+    if session_id and row["session_id"] != session_id:
+        raise ApiError(
+            status_code=403,
+            code="SESSION_ACCESS_DENIED",
+            message="This session does not have permission to access or modify that appointment.",
+        )
+
+
+def _compute_date_and_wait_days(
+    *,
+    requested_date: str | None,
+    provider_wait_days: int,
+) -> tuple[str, int]:
+    """Validate optional ISO date and compute non-negative waiting_period_days."""
+    today = datetime.now(timezone.utc).date()
+    default_wait = max(int(provider_wait_days), 1)
+    if not requested_date:
+        return (today + timedelta(days=default_wait)).isoformat(), default_wait
+    try:
+        parsed = datetime.strptime(requested_date.strip(), "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise ApiError(
+            status_code=400,
+            code="INVALID_DATE_FORMAT",
+            message="scheduled_date must use YYYY-MM-DD format.",
+        ) from exc
+    if parsed < today:
+        raise ApiError(
+            status_code=400,
+            code="INVALID_DATE_PAST",
+            message="Cannot schedule or reschedule an appointment into a past date.",
+        )
+    wait_days = max((parsed - today).days, 1)
+    return parsed.isoformat(), wait_days
+
+
 @router.get("/api/appointments")
 def list_appointments(
     session_id: str | None = Query(default=None),
     patient_id: str | None = Query(default=None),
+    include_cancelled: bool = Query(default=True),
 ) -> dict[str, Any]:
     """List simulated appointments and remaining waiting days."""
     with get_connection() as conn:
@@ -589,6 +688,8 @@ def list_appointments(
         if patient_id:
             sql += " AND patient_id = ?"
             params.append(patient_id)
+        if not include_cancelled:
+            sql += " AND status != 'cancelled'"
         sql += " ORDER BY created_at DESC, rowid DESC"
         rows = conn.execute(sql, params).fetchall()
 
@@ -607,13 +708,252 @@ def list_appointments(
                     "waiting_period_days": int(r["waiting_period_days"]),
                     "status": r["status"],
                     "difficulty_trend": r["difficulty_trend"],
+                    "symptoms_summary": r["symptoms_summary"],
                     "safebridge_plan_id": r["safebridge_plan_id"],
                     "is_simulated": True,
                     "booking_disclaimer": SIMULATED_DATA_DISCLAIMER,
                     "created_at": r["created_at"],
+                    "updated_at": r["updated_at"],
                 }
             )
     return {"count": len(results), "appointments": results}
+
+
+@router.get("/api/appointments/{appointment_id}", response_model=AppointmentResponse)
+def get_appointment_detail(
+    appointment_id: str,
+    session_id: str | None = Query(default=None),
+) -> AppointmentResponse:
+    """Retrieve a single simulated appointment with optional session ownership verification."""
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM appointments WHERE appointment_id = ?", (appointment_id,)
+        ).fetchone()
+        if not row:
+            raise ApiError(
+                status_code=404,
+                code="APPOINTMENT_NOT_FOUND",
+                message=f"Appointment '{appointment_id}' was not found.",
+            )
+        _assert_appointment_access(row, session_id)
+        provider = get_provider(conn, row["provider_id"])
+        assert provider is not None
+        wait_days = int(row["waiting_period_days"])
+        worsening = row["difficulty_trend"] == "worsening"
+        alternatives = (
+            recommend_affordable_alternatives(
+                conn,
+                exclude_provider_id=provider.provider_id,
+                current_wait_days=wait_days,
+                budget_max_inr=row["budget_max_inr"],
+            )
+            if worsening
+            else []
+        )
+    return AppointmentResponse(
+        appointment_id=row["appointment_id"],
+        confirmation_code=row["confirmation_code"],
+        session_id=row["session_id"],
+        patient_id=row["patient_id"],
+        provider=provider,
+        consultation_mode=row["consultation_mode"],
+        scheduled_date=row["scheduled_date"],
+        waiting_period_days=wait_days,
+        status=row["status"],
+        difficulty_trend=row["difficulty_trend"],
+        is_simulated=True,
+        booking_disclaimer=SIMULATED_DATA_DISCLAIMER,
+        safebridge_plan_id=row["safebridge_plan_id"],
+        alternative_affordable_care=alternatives,
+        escalation_required=worsening,
+        helpline_resources=TELE_MANAS_RESOURCES if worsening else [TELE_MANAS_RESOURCES[0]],
+        created_at=row["created_at"],
+    )
+
+
+@router.post("/api/appointments/{appointment_id}/cancel", response_model=AppointmentResponse)
+def cancel_appointment(
+    appointment_id: str, payload: AppointmentCancelRequest
+) -> AppointmentResponse:
+    """Cancel an existing simulated appointment only after explicit confirmation."""
+    if not payload.confirmed:
+        raise ApiError(
+            status_code=400,
+            code="CONFIRMATION_REQUIRED",
+            message="Explicit confirmation is required before cancelling an appointment.",
+        )
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM appointments WHERE appointment_id = ?", (appointment_id,)
+        ).fetchone()
+        if not row:
+            raise ApiError(
+                status_code=404,
+                code="APPOINTMENT_NOT_FOUND",
+                message=f"Appointment '{appointment_id}' was not found.",
+            )
+        _assert_appointment_access(row, payload.session_id)
+        if row["status"] == "cancelled":
+            raise ApiError(
+                status_code=400,
+                code="ALREADY_CANCELLED",
+                message="This appointment is already cancelled.",
+            )
+        provider = get_provider(conn, row["provider_id"])
+        assert provider is not None
+        now = _utc_now()
+        notes = row["symptoms_summary"]
+        if payload.reason.strip():
+            notes = f"{notes} | Cancelled: {payload.reason.strip()}".strip(" |")
+        conn.execute(
+            "UPDATE appointments SET status = 'cancelled', symptoms_summary = ?, updated_at = ? WHERE appointment_id = ?",
+            (notes[:2000], now, appointment_id),
+        )
+        conn.commit()
+    return AppointmentResponse(
+        appointment_id=row["appointment_id"],
+        confirmation_code=row["confirmation_code"],
+        session_id=row["session_id"],
+        patient_id=row["patient_id"],
+        provider=provider,
+        consultation_mode=row["consultation_mode"],
+        scheduled_date=row["scheduled_date"],
+        waiting_period_days=int(row["waiting_period_days"]),
+        status="cancelled",
+        difficulty_trend=row["difficulty_trend"],
+        is_simulated=True,
+        booking_disclaimer=SIMULATED_DATA_DISCLAIMER,
+        safebridge_plan_id=row["safebridge_plan_id"],
+        alternative_affordable_care=[],
+        escalation_required=False,
+        helpline_resources=[TELE_MANAS_RESOURCES[0]],
+        created_at=row["created_at"],
+    )
+
+
+@router.post("/api/appointments/{appointment_id}/reschedule", response_model=AppointmentResponse)
+def reschedule_appointment(
+    appointment_id: str, payload: AppointmentRescheduleRequest
+) -> AppointmentResponse:
+    """Reschedule an existing appointment cleanly after explicit patient confirmation."""
+    if not payload.confirmed:
+        raise ApiError(
+            status_code=400,
+            code="CONFIRMATION_REQUIRED",
+            message="Explicit confirmation is required before rescheduling an appointment.",
+        )
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM appointments WHERE appointment_id = ?", (appointment_id,)
+        ).fetchone()
+        if not row:
+            raise ApiError(
+                status_code=404,
+                code="APPOINTMENT_NOT_FOUND",
+                message=f"Appointment '{appointment_id}' was not found.",
+            )
+        _assert_appointment_access(row, payload.session_id)
+        if row["status"] == "cancelled":
+            raise ApiError(
+                status_code=400,
+                code="APPOINTMENT_CANCELLED",
+                message="Cannot reschedule a cancelled appointment; create a new booking instead.",
+            )
+        target_provider_id = payload.provider_id or row["provider_id"]
+        provider = get_provider(conn, target_provider_id)
+        if not provider:
+            raise ApiError(
+                status_code=404,
+                code="PROVIDER_NOT_FOUND",
+                message=f"Provider '{target_provider_id}' was not found.",
+            )
+        new_mode = payload.consultation_mode or row["consultation_mode"]
+        if new_mode not in provider.consultation_modes:
+            new_mode = provider.consultation_modes[0]
+        new_date, wait_days = _compute_date_and_wait_days(
+            requested_date=payload.scheduled_date,
+            provider_wait_days=provider.next_available_days,
+        )
+        now = _utc_now()
+        conn.execute(
+            """
+            UPDATE appointments
+            SET provider_id = ?, consultation_mode = ?, scheduled_date = ?,
+                waiting_period_days = ?, status = 'rescheduled', updated_at = ?
+            WHERE appointment_id = ?
+            """,
+            (provider.provider_id, new_mode, new_date, wait_days, now, appointment_id),
+        )
+        if row["safebridge_plan_id"]:
+            adapt_plan_activities_for_wellbeing(
+                conn,
+                plan_id=row["safebridge_plan_id"],
+                waiting_days=wait_days,
+                difficulty_trend=row["difficulty_trend"],
+            )
+        conn.commit()
+        worsening = row["difficulty_trend"] == "worsening"
+        alternatives = recommend_affordable_alternatives(
+            conn,
+            exclude_provider_id=provider.provider_id,
+            current_wait_days=wait_days,
+            budget_max_inr=row["budget_max_inr"],
+        )
+    return AppointmentResponse(
+        appointment_id=row["appointment_id"],
+        confirmation_code=row["confirmation_code"],
+        session_id=row["session_id"],
+        patient_id=row["patient_id"],
+        provider=provider,
+        consultation_mode=new_mode,
+        scheduled_date=new_date,
+        waiting_period_days=wait_days,
+        status="rescheduled",
+        difficulty_trend=row["difficulty_trend"],
+        is_simulated=True,
+        booking_disclaimer=SIMULATED_DATA_DISCLAIMER,
+        safebridge_plan_id=row["safebridge_plan_id"],
+        alternative_affordable_care=alternatives,
+        escalation_required=worsening,
+        helpline_resources=TELE_MANAS_RESOURCES if worsening else [TELE_MANAS_RESOURCES[0]],
+        created_at=row["created_at"],
+    )
+
+
+@router.get("/api/appointments/{appointment_id}/earlier-options")
+def get_earlier_appointment_options(
+    appointment_id: str,
+    session_id: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Find real simulated care options with shorter waiting periods than the current appointment."""
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM appointments WHERE appointment_id = ?", (appointment_id,)
+        ).fetchone()
+        if not row:
+            raise ApiError(
+                status_code=404,
+                code="APPOINTMENT_NOT_FOUND",
+                message=f"Appointment '{appointment_id}' was not found.",
+            )
+        _assert_appointment_access(row, session_id)
+        current_wait = int(row["waiting_period_days"])
+        all_providers = query_providers(conn, accepting_only=True)
+        faster = [
+            p.model_dump()
+            for p in all_providers
+            if p.provider_id != row["provider_id"] and p.next_available_days < current_wait
+        ]
+        faster.sort(key=lambda item: (item["next_available_days"], item["fee_inr"]))
+    return {
+        "appointment_id": appointment_id,
+        "current_wait_days": current_wait,
+        "current_scheduled_date": row["scheduled_date"],
+        "count": len(faster),
+        "earlier_options": faster,
+        "is_simulated": True,
+        "disclaimer": SIMULATED_DATA_DISCLAIMER,
+    }
 
 
 @router.patch("/api/appointments/{appointment_id}", response_model=AppointmentResponse)
@@ -631,8 +971,15 @@ def update_appointment(
                 code="APPOINTMENT_NOT_FOUND",
                 message=f"Appointment '{appointment_id}' was not found.",
             )
-        provider = get_provider(conn, row["provider_id"])
-        assert provider is not None
+        _assert_appointment_access(row, payload.session_id)
+        target_provider_id = payload.provider_id or row["provider_id"]
+        provider = get_provider(conn, target_provider_id)
+        if not provider:
+            raise ApiError(
+                status_code=404,
+                code="PROVIDER_NOT_FOUND",
+                message=f"Provider '{target_provider_id}' was not found.",
+            )
 
         new_trend = payload.difficulty_trend or row["difficulty_trend"]
         new_symptoms = (
@@ -640,27 +987,54 @@ def update_appointment(
             if payload.symptoms_summary is not None
             else row["symptoms_summary"]
         )
+        if payload.cancellation_reason:
+            new_symptoms = f"{new_symptoms} | {payload.cancellation_reason}".strip(" |")
         new_budget = (
             payload.budget_max_inr
             if payload.budget_max_inr is not None
             else row["budget_max_inr"]
         )
+        new_mode = payload.consultation_mode or row["consultation_mode"]
+        if new_mode not in provider.consultation_modes:
+            raise ApiError(
+                status_code=400,
+                code="MODE_NOT_SUPPORTED",
+                message=f"Provider '{provider.name}' supports {provider.consultation_modes}, not '{new_mode}'.",
+            )
         new_status = payload.status or row["status"]
+        new_date = row["scheduled_date"]
+        wait_days = int(row["waiting_period_days"])
+        if payload.scheduled_date or payload.provider_id:
+            new_date, wait_days = _compute_date_and_wait_days(
+                requested_date=payload.scheduled_date,
+                provider_wait_days=provider.next_available_days,
+            )
         now = _utc_now()
 
         conn.execute(
             """
             UPDATE appointments
-            SET difficulty_trend = ?, symptoms_summary = ?, budget_max_inr = ?,
-                status = ?, updated_at = ?
+            SET provider_id = ?, consultation_mode = ?, scheduled_date = ?,
+                waiting_period_days = ?, difficulty_trend = ?, symptoms_summary = ?,
+                budget_max_inr = ?, status = ?, updated_at = ?
             WHERE appointment_id = ?
             """,
-            (new_trend, new_symptoms, new_budget, new_status, now, appointment_id),
+            (
+                provider.provider_id,
+                new_mode,
+                new_date,
+                wait_days,
+                new_trend,
+                new_symptoms,
+                new_budget,
+                new_status,
+                now,
+                appointment_id,
+            ),
         )
 
-        wait_days = int(row["waiting_period_days"])
         worsening = new_trend == "worsening"
-        if row["safebridge_plan_id"] and payload.difficulty_trend:
+        if row["safebridge_plan_id"] and (payload.difficulty_trend or payload.scheduled_date or payload.provider_id):
             adapt_plan_activities_for_wellbeing(
                 conn,
                 plan_id=row["safebridge_plan_id"],
@@ -694,8 +1068,8 @@ def update_appointment(
         session_id=row["session_id"],
         patient_id=row["patient_id"],
         provider=provider,
-        consultation_mode=row["consultation_mode"],
-        scheduled_date=row["scheduled_date"],
+        consultation_mode=new_mode,
+        scheduled_date=new_date,
         waiting_period_days=wait_days,
         status=new_status,
         difficulty_trend=new_trend,
@@ -824,6 +1198,80 @@ def adapt_safebridge_plan(
             )
         conn.commit()
     return plan
+
+
+@router.get("/api/safebridge/session/{session_id}")
+def get_safebridge_by_session(session_id: str) -> dict[str, Any]:
+    """Retrieve the session's active appointment, SafeBridge plan, and next activity."""
+    with get_connection() as conn:
+        appt_row = conn.execute(
+            """
+            SELECT * FROM appointments
+            WHERE session_id = ?
+            ORDER BY CASE WHEN status != 'cancelled' THEN 0 ELSE 1 END, created_at DESC, rowid DESC
+            LIMIT 1
+            """,
+            (session_id,),
+        ).fetchone()
+        plan_row = conn.execute(
+            "SELECT * FROM safebridge_plans WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (session_id,),
+        ).fetchone()
+
+        appointment_dict = None
+        if appt_row:
+            provider = get_provider(conn, appt_row["provider_id"])
+            appointment_dict = {
+                "appointment_id": appt_row["appointment_id"],
+                "confirmation_code": appt_row["confirmation_code"],
+                "session_id": appt_row["session_id"],
+                "patient_id": appt_row["patient_id"],
+                "provider": provider.model_dump() if provider else None,
+                "consultation_mode": appt_row["consultation_mode"],
+                "scheduled_date": appt_row["scheduled_date"],
+                "waiting_period_days": int(appt_row["waiting_period_days"]),
+                "status": appt_row["status"],
+                "difficulty_trend": appt_row["difficulty_trend"],
+                "safebridge_plan_id": appt_row["safebridge_plan_id"],
+                "is_simulated": True,
+                "booking_disclaimer": SIMULATED_DATA_DISCLAIMER,
+                "created_at": appt_row["created_at"],
+            }
+
+        if not plan_row:
+            return {
+                "session_id": session_id,
+                "has_plan": False,
+                "appointment": appointment_dict,
+                "plan": None,
+                "next_activity": None,
+                "is_simulated": True,
+                "disclaimer": SIMULATED_DATA_DISCLAIMER,
+            }
+
+        plan = SafeBridgePlanResponse.model_validate_json(plan_row["plan_json"])
+        act_rows = conn.execute(
+            "SELECT * FROM safebridge_activities WHERE plan_id = ? ORDER BY day_index ASC",
+            (plan.plan_id,),
+        ).fetchall()
+        if act_rows:
+            plan.internal_ai_schedule = [row_to_activity(r) for r in act_rows]
+
+    next_payload = get_next_safebridge_activity(
+        session_id=session_id,
+        current_day=None,
+        local_time=None,
+        is_session_resume=False,
+    ).model_dump()
+    return {
+        "session_id": session_id,
+        "has_plan": True,
+        "appointment": appointment_dict,
+        "plan": plan.model_dump(),
+        "next_activity": next_payload,
+        "is_simulated": True,
+        "disclaimer": SIMULATED_DATA_DISCLAIMER,
+    }
 
 
 @router.get("/api/safebridge/plan/{plan_id}", response_model=SafeBridgePlanResponse)

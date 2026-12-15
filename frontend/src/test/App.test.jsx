@@ -774,4 +774,276 @@ describe("AURA Frontend MVP", () => {
     expect(container.querySelector("[data-orb-state]")?.getAttribute("data-orb-state")).toBe("muted");
     expect(document.querySelectorAll('input[type="checkbox"]').length).toBe(0);
   });
+
+  it("executes agentic multi-page navigation via PersistentVoiceDock, syncs Care/SafeBridge/Handoff, and activates Quick Cloak by voice/command", async () => {
+    const jsonResp = (data, status = 200) =>
+      Promise.resolve(new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } }));
+
+    const govtProvider = {
+      provider_id: "prov_govt_ihbas",
+      name: "IHBAS Outpatient Psychiatry (Simulated)",
+      category: "government_hospital",
+      city: "New Delhi",
+      address: "Dilshad Garden",
+      fee_inr: 0,
+      fee_tier: "free",
+      next_available_days: 7,
+      available_slots: ["09:00 AM"],
+      consultation_modes: ["telehealth", "in_person"],
+      languages: ["en", "hi"],
+      specialties: ["general_psychiatry"],
+      emergency_capable: true,
+      accepting_new_patients: true,
+      is_simulated: true,
+      simulated_disclaimer: "Simulated prototype provider.",
+    };
+    const savedAppt = {
+      appointment_id: "appt_nav_01",
+      confirmation_code: "SIM-GOVT01",
+      provider: govtProvider,
+      consultation_mode: "telehealth",
+      scheduled_date: "2026-12-22",
+      waiting_period_days: 7,
+      status: "simulated_confirmed",
+      difficulty_trend: "stable",
+      safebridge_plan_id: "sb_nav_07",
+      is_simulated: true,
+    };
+
+    const respondBodies = [];
+    globalThis.fetch = vi.fn((url, opts = {}) => {
+      if (url.includes("/api/system/modules")) {
+        return jsonResp({
+          service: "aura_unified",
+          modules: {
+            desktop_agent: { available: true, mounted_prefix: "/api/desktop" },
+            ai_engine: { available: true, mounted_prefix: "/api/ai" },
+            healthcare: { available: true, mounted_prefix: "/api/healthcare" },
+          },
+        });
+      }
+      if (url.includes("/api/desktop/events")) return jsonResp({ events: [] });
+      if (url.includes("/api/desktop/status")) return jsonResp({ escalation_active: false });
+      if (url.includes("/api/ai/session/")) return jsonResp({ messages: [], cloud_ai_consent: false });
+      if (url.includes("/api/providers")) {
+        return jsonResp({ count: 1, is_simulated: true, providers: [govtProvider] });
+      }
+      if (url.includes("/api/appointments")) {
+        return jsonResp({ count: 1, appointments: [savedAppt] });
+      }
+      if (url.includes("/api/checkins")) return jsonResp({ count: 0, checkins: [] });
+      if (url.includes("/api/safebridge/next")) {
+        return jsonResp({
+          session_id: "s1",
+          plan_id: "sb_nav_07",
+          waiting_days: 7,
+          days_remaining: 7,
+          cadence_label: "daily",
+          next_activity: { activity_id: "act_01", title: "Evening Wind-Down Breath", conversational_prompt: "Take 3 slow breaths." },
+          conversation_prompt: "Ready for evening wind-down?",
+          escalation_required: false,
+        });
+      }
+      if (url.includes("/api/safebridge/plan/sb_nav_07")) {
+        return jsonResp({
+          plan_id: "sb_nav_07",
+          waiting_days: 7,
+          cadence_label: "daily",
+          difficulty_trend: "stable",
+          internal_ai_schedule: [
+            { activity_id: "act_01", day_index: 1, phase: "stabilize", activity_type: "breathing", title: "Evening Wind-Down Breath", focus_theme: "Calm", conversational_prompt: "Take 3 slow breaths.", micro_routine_suggestion: "Relax shoulders.", sleep_or_grounding_cue: "Lights dim", reminder_time: "21:00", state: "proposed" },
+          ],
+          affordable_care_alternatives: [],
+        });
+      }
+      if (url.includes("/api/safebridge/session/")) {
+        return jsonResp({
+          has_plan: true,
+          appointment: savedAppt,
+          plan: {
+            plan_id: "sb_nav_07",
+            waiting_days: 7,
+            cadence_label: "daily",
+            difficulty_trend: "stable",
+            internal_ai_schedule: [
+              { activity_id: "act_01", day_index: 1, phase: "stabilize", activity_type: "breathing", title: "Evening Wind-Down Breath", focus_theme: "Calm", conversational_prompt: "Take 3 slow breaths.", micro_routine_suggestion: "Relax shoulders.", sleep_or_grounding_cue: "Lights dim", reminder_time: "21:00", state: "proposed" },
+            ],
+            affordable_care_alternatives: [],
+          },
+          next_activity: {
+            plan_id: "sb_nav_07",
+            waiting_days: 7,
+            days_remaining: 7,
+            cadence_label: "daily",
+            next_activity: { activity_id: "act_01", title: "Evening Wind-Down Breath", conversational_prompt: "Take 3 slow breaths." },
+            conversation_prompt: "Ready for evening wind-down?",
+            escalation_required: false,
+          },
+        });
+      }
+      if (url.includes("/api/ai/respond")) {
+        const body = JSON.parse(opts.body || "{}");
+        respondBodies.push(body);
+        const t = String(body.user_text || "").toLowerCase();
+        if (t.includes("government hospital")) {
+          return jsonResp({
+            session_id: body.session_id,
+            reply_text: "Opening Care & Booking with matching government hospitals.",
+            voice_text: "Opening Care & Booking with matching government hospitals.",
+            language: "en",
+            intent: "hospital_discovery",
+            navigation_target: "care",
+            ui_actions: [
+              {
+                action: "discover_providers",
+                target_page: "care",
+                params: { category: "government_hospital" },
+                status: "executed",
+                message: "Found 1 simulated government hospital.",
+              },
+            ],
+            healthcare_data: { providers: [govtProvider], filters_applied: { category: "government_hospital" }, is_simulated: true },
+          });
+        }
+        if (t.includes("safebridge")) {
+          return jsonResp({
+            session_id: body.session_id,
+            reply_text: "Opening SafeBridge waiting-period support now.",
+            voice_text: "Opening SafeBridge waiting-period support now.",
+            language: "en",
+            intent: "safebridge_plan_loaded",
+            navigation_target: "safebridge",
+            ui_actions: [{ action: "get_safebridge_plan", target_page: "safebridge", status: "executed", message: "Loaded SafeBridge waiting plan." }],
+            healthcare_data: {
+              has_plan: true,
+              appointment: savedAppt,
+              plan: { plan_id: "sb_nav_07", waiting_days: 7, cadence_label: "daily", difficulty_trend: "stable", internal_ai_schedule: [], affordable_care_alternatives: [] },
+            },
+          });
+        }
+        if (t.includes("clinical handoff")) {
+          return jsonResp({
+            session_id: body.session_id,
+            reply_text: "Opening Clinical Handoff with draft preview.",
+            voice_text: "Opening Clinical Handoff with draft preview.",
+            language: "en",
+            intent: "clinical_handoff_preview",
+            navigation_target: "handoff",
+            ui_actions: [{ action: "prepare_clinical_handoff", target_page: "handoff", status: "executed", message: "Prepared editable handoff preview." }],
+            healthcare_data: { draft_id: "draft_01", patient_approved: false, symptom_history: ["Exam stress"], sleep_trends: [], functional_difficulties: [], notes: "Prepared from chat." },
+          });
+        }
+        if (t.includes("return to home")) {
+          return jsonResp({
+            session_id: body.session_id,
+            reply_text: "Opening Home now.",
+            voice_text: "Opening Home now.",
+            language: "en",
+            intent: "navigate_home",
+            navigation_target: "home",
+            ui_actions: [{ action: "navigate_page", target_page: "home", status: "executed", message: "Navigated to home." }],
+          });
+        }
+        if (t.includes("quick cloak")) {
+          return jsonResp({
+            session_id: body.session_id,
+            reply_text: "Quick Cloak activated.",
+            voice_text: "Quick Cloak activated.",
+            language: "en",
+            intent: "quick_cloak_activated",
+            navigation_target: "cloak",
+            ui_actions: [{ action: "activate_quick_cloak", target_page: "cloak", status: "executed", message: "Quick Cloak activated." }],
+          });
+        }
+        return jsonResp({ session_id: body.session_id, reply_text: "Noted.", voice_text: "Noted.", language: "en", intent: "support" });
+      }
+      return jsonResp({});
+    });
+
+    render(<App />);
+
+    // 1. From Home, PersistentVoiceDock is visible and accepts command -> auto-navigates to Care & Booking
+    const dockInput = await screen.findByLabelText("Ask AURA from any page");
+    fireEvent.change(dockInput, { target: { value: "Find me a government hospital" } });
+    fireEvent.submit(dockInput.closest("form"));
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/IHBAS Outpatient Psychiatry/i).length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByText(/SIM-GOVT01/i)).toBeInTheDocument();
+    });
+
+    // 2. Continue using the persistent dock across pages (same sessionId preserved) -> SafeBridge
+    const dock2 = screen.getByLabelText("Ask AURA from any page");
+    fireEvent.change(dock2, { target: { value: "Take me to SafeBridge" } });
+    fireEvent.submit(dock2.closest("form"));
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/Evening Wind-Down Breath/i).length).toBeGreaterThanOrEqual(1);
+    });
+
+    // 3. Navigate via dock -> Clinical Handoff & verify preview draft rendered
+    const dock3 = screen.getByLabelText("Ask AURA from any page");
+    fireEvent.change(dock3, { target: { value: "Navigate to Clinical Handoff" } });
+    fireEvent.submit(dock3.closest("form"));
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue(/Prepared from chat/i)).toBeInTheDocument();
+    });
+
+    // 4. Return to Home via dock
+    const dock4 = screen.getByLabelText("Ask AURA from any page");
+    fireEvent.change(dock4, { target: { value: "Return to Home" } });
+    fireEvent.submit(dock4.closest("form"));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Mental healthcare, within your reach/i)).toBeInTheDocument();
+    });
+
+    // All dock turns reused the exact same anonymous session ID
+    const sessionIds = new Set(respondBodies.map((b) => b.session_id));
+    expect(sessionIds.size).toBe(1);
+
+    // 5. Activate Quick Cloak via voice/text command -> hides AURA under Semester Study Planner & cancels speech
+    const cancelSpy = vi.spyOn(window.speechSynthesis, "cancel");
+    const dock5 = screen.getByLabelText("Ask AURA from any page");
+    fireEvent.change(dock5, { target: { value: "Activate Quick Cloak" } });
+    fireEvent.submit(dock5.closest("form"));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Semester Study Planner/i)).toBeInTheDocument();
+    });
+    expect(cancelSpy).toHaveBeenCalled();
+  });
+
+  it("never fabricates success when backend returns an error during agentic action", async () => {
+    const jsonResp = (data, status = 200) =>
+      Promise.resolve(new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } }));
+
+    globalThis.fetch = vi.fn((url) => {
+      if (url.includes("/api/system/modules")) {
+        return jsonResp({
+          service: "aura_unified",
+          modules: {
+            desktop_agent: { available: true, mounted_prefix: "/api/desktop" },
+            ai_engine: { available: true, mounted_prefix: "/api/ai" },
+            healthcare: { available: true, mounted_prefix: "/api/healthcare" },
+          },
+        });
+      }
+      if (url.includes("/api/ai/respond")) {
+        return jsonResp({ error: { code: "DB_ERROR", message: "Simulated appointment service down" } }, 500);
+      }
+      return jsonResp({});
+    });
+
+    render(<App />);
+    const dockInput = await screen.findByLabelText("Ask AURA from any page");
+    fireEvent.change(dockInput, { target: { value: "Check my appointment" } });
+    fireEvent.submit(dockInput.closest("form"));
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/Simulated appointment service down/i).length).toBeGreaterThanOrEqual(1);
+    });
+    expect(screen.queryByText(/SIM-/i)).not.toBeInTheDocument();
+  });
 });

@@ -23,6 +23,9 @@ export default function CareAndBookingPanel({
   sessionId,
   patientAlias,
   language,
+  agentState,
+  pendingConfirmation,
+  onAskAura,
   onOpenEscalation,
   onAppointmentCreated,
 }) {
@@ -35,6 +38,8 @@ export default function CareAndBookingPanel({
   const [bookingResult, setBookingResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [confirmCancelId, setConfirmCancelId] = useState(null);
+  const [earlierOptionsMap, setEarlierOptionsMap] = useState({});
 
   const loadCare = useCallback(async () => {
     if (!services?.healthcare?.available) return;
@@ -61,6 +66,76 @@ export default function CareAndBookingPanel({
   useEffect(() => {
     loadCare();
   }, [loadCare]);
+
+  useEffect(() => {
+    if (!agentState) return;
+    if (agentState.providerFilters) {
+      const f = agentState.providerFilters;
+      if (f.category !== undefined && f.category !== null) setCategory(f.category);
+      if (f.max_fee !== undefined && f.max_fee !== null) setMaxFee(String(f.max_fee));
+    }
+    if (Array.isArray(agentState.providers)) {
+      setProviders(agentState.providers);
+    }
+    if (Array.isArray(agentState.appointments)) {
+      setAppointments(agentState.appointments);
+    }
+    if (agentState.latestAppointment) {
+      setBookingResult(agentState.latestAppointment);
+    }
+  }, [agentState]);
+
+  const handleConfirmCancel = async (appointmentId) => {
+    setLoading(true);
+    setErrorMsg("");
+    try {
+      const res = await api.cancelAppointment(appointmentId, {
+        session_id: sessionId,
+        confirmed: true,
+        reason: "Cancelled by patient from Care & Booking.",
+      });
+      setBookingResult(res);
+      setConfirmCancelId(null);
+      await loadCare();
+    } catch (err) {
+      setErrorMsg(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleFindEarlier = async (appointmentId) => {
+    setLoading(true);
+    setErrorMsg("");
+    try {
+      const res = await api.getEarlierAppointmentOptions(appointmentId, sessionId);
+      setEarlierOptionsMap((prev) => ({ ...prev, [appointmentId]: res.earlier_options || [] }));
+    } catch (err) {
+      setErrorMsg(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRescheduleEarlier = async (appointmentId, providerId) => {
+    setLoading(true);
+    setErrorMsg("");
+    try {
+      const updated = await api.rescheduleAppointment(appointmentId, {
+        session_id: sessionId,
+        provider_id: providerId,
+        confirmed: true,
+      });
+      setBookingResult(updated);
+      setEarlierOptionsMap((prev) => ({ ...prev, [appointmentId]: null }));
+      await loadCare();
+      onAppointmentCreated?.(updated);
+    } catch (err) {
+      setErrorMsg(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleBookSimulated = async (provider) => {
     setLoading(true);
@@ -257,23 +332,81 @@ export default function CareAndBookingPanel({
                 <div>
                   <span className="font-semibold text-[#1F2923]">{a.provider?.name}</span>
                   <span className="ml-2 font-mono font-semibold text-[#1F4D36]">{a.confirmation_code}</span>
+                  <span className="ml-2 rounded-full bg-[#E9F0EA] px-2 py-0.5 text-[10px] font-medium text-[#1F4D36]">
+                    {a.status}
+                  </span>
                   <div className="text-[#525E57]">
                     {a.scheduled_date} • {a.waiting_period_days}d wait • Trend: {a.difficulty_trend}
                   </div>
                 </div>
-                {a.difficulty_trend !== "worsening" ? (
-                  <button
-                    type="button"
-                    onClick={() => handleReportWorsening(a.appointment_id)}
-                    className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 font-semibold text-rose-800 hover:bg-rose-100 cursor-pointer"
-                  >
-                    Report Worsening Difficulties
-                  </button>
-                ) : (
-                  <span className="rounded-full bg-rose-100 px-2.5 py-1 text-[11px] font-semibold text-rose-800">
-                    Reassessed • Tele-MANAS 14416 Ready
-                  </span>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {a.status !== "cancelled" ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleFindEarlier(a.appointment_id)}
+                        className="rounded-lg border border-[#DCE5DD] bg-white px-2.5 py-1.5 font-medium text-[#1F4D36] hover:bg-[#F3F8F4] cursor-pointer"
+                      >
+                        Find Earlier Option
+                      </button>
+                      {confirmCancelId === a.appointment_id ? (
+                        <button
+                          type="button"
+                          onClick={() => handleConfirmCancel(a.appointment_id)}
+                          className="rounded-lg bg-rose-700 px-2.5 py-1.5 font-semibold text-white hover:bg-rose-800 cursor-pointer"
+                        >
+                          Confirm Cancel
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmCancelId(a.appointment_id)}
+                          className="rounded-lg border border-[#E5DFC8] bg-white px-2.5 py-1.5 font-medium text-[#525E57] hover:bg-[#F5F5EE] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </>
+                  ) : null}
+                  {a.difficulty_trend !== "worsening" && a.status !== "cancelled" ? (
+                    <button
+                      type="button"
+                      onClick={() => handleReportWorsening(a.appointment_id)}
+                      className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 font-semibold text-rose-800 hover:bg-rose-100 cursor-pointer"
+                    >
+                      Report Worsening Difficulties
+                    </button>
+                  ) : a.difficulty_trend === "worsening" ? (
+                    <span className="rounded-full bg-rose-100 px-2.5 py-1 text-[11px] font-semibold text-rose-800">
+                      Reassessed • Tele-MANAS 14416 Ready
+                    </span>
+                  ) : null}
+                </div>
+                {Array.isArray(earlierOptionsMap[a.appointment_id]) && a.status !== "cancelled" ? (
+                  <div className="mt-2 w-full rounded-lg border border-[#DCE5DD] bg-white p-2.5">
+                    {earlierOptionsMap[a.appointment_id].length > 0 ? (
+                      <div className="space-y-1.5">
+                        <div className="font-semibold text-[#1F2923]">Faster Simulated Options:</div>
+                        {earlierOptionsMap[a.appointment_id].slice(0, 2).map((opt) => (
+                          <div key={opt.provider_id} className="flex flex-wrap items-center justify-between gap-2">
+                            <span>
+                              {opt.name} ({opt.next_available_days}d wait • INR {opt.fee_inr})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleRescheduleEarlier(a.appointment_id, opt.provider_id)}
+                              className="rounded-md bg-[#1F4D36] px-2.5 py-1 text-white hover:bg-[#173A28] cursor-pointer"
+                            >
+                              Confirm Switch
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-[#525E57]">No shorter waiting period options found right now.</span>
+                    )}
+                  </div>
+                ) : null}
               </div>
             ))}
           </div>

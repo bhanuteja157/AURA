@@ -154,8 +154,14 @@ class GeminiClient:
             f"NEVER judge clinical urgency solely from numeric scores. "
             f"Current emotional context: {emotion_text}. Practical stressors: {stressor_text}. "
             f"Accessibility barriers (BACE): {barrier_text}. "
-            f"If one of these approved actions helps ({actions_text}), set recommended_desktop_action "
-            f"so AURA asks explicit consent—never execute silently or claim an action already ran."
+            f"If one of these approved desktop actions helps ({actions_text}), set recommended_desktop_action "
+            f"so AURA asks explicit consent—never execute silently or claim an action already ran. "
+            f"When the user wants to navigate or take a website/care action, you may optionally set "
+            f"target_page (one of: home, talk, care, safebridge, resources, desktop, handoff, settings, cloak) "
+            f"and website_action (navigate_page, discover_providers, prepare_appointment, confirm_appointment, "
+            f"list_appointments, cancel_appointment, reschedule_appointment, get_safebridge_plan, "
+            f"record_daily_checkin, start_screening, prepare_clinical_handoff, open_wellbeing_resource, activate_quick_cloak) "
+            f"with safe filters in action_params. Never fabricate database results or confirmation codes."
         )
 
     def _candidate_gemini_models(self) -> list[str]:

@@ -1,7 +1,7 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { FileText, Check, Download, Edit3, ShieldCheck, AlertTriangle } from "lucide-react";
 
-export default function HandoffPanel({ api, services, sessionId, patientAlias }) {
+export default function HandoffPanel({ api, services, sessionId, patientAlias, agentState }) {
   const [draft, setDraft] = useState(null);
   const [symptomsText, setSymptomsText] = useState("");
   const [functionalText, setFunctionalText] = useState("");
@@ -10,6 +10,20 @@ export default function HandoffPanel({ api, services, sessionId, patientAlias })
   const [exported, setExported] = useState(null);
   const [errorMsg, setErrorMsg] = useState("");
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const incoming = agentState?.handoffDraft;
+    if (!incoming) return;
+    if (incoming.handoff_id) {
+      setExported(incoming);
+    } else if (incoming.draft_id) {
+      setDraft(incoming);
+      setSymptomsText((incoming.symptom_history || []).join("\n"));
+      setFunctionalText((incoming.functional_difficulties || []).join("\n"));
+      setNotes(incoming.notes || "");
+      setApproved(Boolean(incoming.patient_approved));
+    }
+  }, [agentState?.handoffDraft]);
 
   const handlePreview = async () => {
     setLoading(true);

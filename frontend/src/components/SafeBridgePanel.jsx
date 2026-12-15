@@ -29,6 +29,7 @@ export default function SafeBridgePanel({
   patientAlias,
   language,
   activePlanId,
+  agentState,
   onPlanSelected,
   onOpenEscalation,
 }) {
@@ -63,7 +64,16 @@ export default function SafeBridgePanel({
         setReassessedCare(nextRes.reassessed_care_options);
       }
 
-      const targetPlanId = activePlanId || nextRes?.plan_id;
+      let targetPlanId = activePlanId || nextRes?.plan_id;
+      if (!targetPlanId && api.getSessionSafeBridge) {
+        const sbSession = await api.getSessionSafeBridge(sessionId).catch(() => null);
+        if (sbSession?.plan) {
+          setPlan(sbSession.plan);
+          onPlanSelected?.(sbSession.plan.plan_id);
+          if (sbSession.next_activity) setNextInfo(sbSession.next_activity);
+          targetPlanId = null;
+        }
+      }
       if (targetPlanId) {
         const p = await api.getSafeBridgePlan(targetPlanId);
         setPlan(p);
@@ -72,11 +82,20 @@ export default function SafeBridgePanel({
     } catch (err) {
       setErrorMsg(err.message);
     }
-  }, [api, services?.healthcare?.available, sessionId, activePlanId, onPlanSelected]);
+  }, [api, services?.healthcare?.available, sessionId, activePlanId, onPlanSelected, agentState?.refreshSeq]);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (agentState?.safebridgeBundle?.plan) {
+      setPlan(agentState.safebridgeBundle.plan);
+      if (agentState.safebridgeBundle.next_activity) {
+        setNextInfo(agentState.safebridgeBundle.next_activity);
+      }
+    }
+  }, [agentState?.safebridgeBundle]);
 
   const handleCreatePlan = async (days) => {
     setLoading(true);

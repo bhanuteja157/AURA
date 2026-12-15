@@ -40,6 +40,12 @@ class AnonymousSession:
     pending_handoff_draft_id: str | None = None
     latest_safebridge_activity_id: str | None = None
     waiting_room_stage_index: int = 0
+    active_page: str = "talk"
+    discovered_provider_ids: list[str] = field(default_factory=list)
+    last_provider_filters: dict[str, Any] = field(default_factory=dict)
+    pending_confirmation: dict[str, Any] | None = None
+    selected_provider_id: str | None = None
+    active_appointment_id: str | None = None
     turn_count: int = 0
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))

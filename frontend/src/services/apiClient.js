@@ -399,6 +399,42 @@ export function createAuraApi(endpointsState) {
       return `${hcBase}${downloadUrl}`;
     },
 
+    getAppointment(appointmentId, sessionId) {
+      const qs = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+      return requestJson(hcBase, `/api/appointments/${encodeURIComponent(appointmentId)}${qs}`, {
+        service: "healthcare (8003/8000)",
+      });
+    },
+
+    cancelAppointment(appointmentId, payload) {
+      return requestJson(hcBase, `/api/appointments/${encodeURIComponent(appointmentId)}/cancel`, {
+        method: "POST",
+        body: payload,
+        service: "healthcare (8003/8000)",
+      });
+    },
+
+    rescheduleAppointment(appointmentId, payload) {
+      return requestJson(hcBase, `/api/appointments/${encodeURIComponent(appointmentId)}/reschedule`, {
+        method: "POST",
+        body: payload,
+        service: "healthcare (8003/8000)",
+      });
+    },
+
+    getEarlierAppointmentOptions(appointmentId, sessionId) {
+      const qs = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+      return requestJson(hcBase, `/api/appointments/${encodeURIComponent(appointmentId)}/earlier-options${qs}`, {
+        service: "healthcare (8003/8000)",
+      });
+    },
+
+    getSessionSafeBridge(sessionId) {
+      return requestJson(hcBase, `/api/safebridge/session/${encodeURIComponent(sessionId)}`, {
+        service: "healthcare (8003/8000)",
+      });
+    },
+
     // --- Desktop Agent (8001 or /api/desktop/* on 8000) ---
     getDesktopStatus() {
       return requestJson(dtBase, "/api/desktop/status", { service: "desktop_agent (8001/8000)" });

@@ -26,7 +26,7 @@ const GROUNDING_STEPS = [
   "Name 1 kind, realistic boundary you can honour for the next 15 minutes.",
 ];
 
-export default function ResourcesPage({ onNavigate, onOpenEscalation }) {
+export default function ResourcesPage({ onNavigate, onOpenEscalation, focusTopic = "general" }) {
   const [breathingActive, setBreathingActive] = useState(false);
   const [phaseIdx, setPhaseIdx] = useState(0);
   const [secLeft, setSecLeft] = useState(BREATH_PHASES[0].seconds);

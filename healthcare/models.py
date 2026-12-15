@@ -85,10 +85,29 @@ class AppointmentCreateRequest(BaseModel):
 
 
 class AppointmentUpdateRequest(BaseModel):
+    session_id: str | None = Field(default=None, min_length=1)
     difficulty_trend: Literal["improving", "stable", "worsening"] | None = None
     symptoms_summary: str | None = Field(default=None, max_length=2000)
     budget_max_inr: int | None = Field(default=None, ge=0)
+    scheduled_date: str | None = None
+    consultation_mode: Literal["in_person", "telehealth", "hybrid"] | None = None
+    provider_id: str | None = None
+    cancellation_reason: str | None = Field(default=None, max_length=300)
     status: Literal["simulated_confirmed", "rescheduled", "cancelled", "escalated"] | None = None
+
+
+class AppointmentCancelRequest(BaseModel):
+    session_id: str | None = Field(default=None, min_length=1)
+    confirmed: bool = False
+    reason: str = Field(default="", max_length=300)
+
+
+class AppointmentRescheduleRequest(BaseModel):
+    session_id: str | None = Field(default=None, min_length=1)
+    scheduled_date: str | None = None
+    consultation_mode: Literal["in_person", "telehealth", "hybrid"] | None = None
+    provider_id: str | None = None
+    confirmed: bool = False
 
 
 class AppointmentResponse(BaseModel):

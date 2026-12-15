@@ -17,11 +17,13 @@ import SanctuaryChat from "./components/SanctuaryChat";
 import CareAndBookingPanel from "./components/CareAndBookingPanel";
 import SafeBridgePanel from "./components/SafeBridgePanel";
 import ResourcesPage from "./components/ResourcesPage";
+import PersistentVoiceDock from "./components/PersistentVoiceDock";
 import DesktopActionsPanel from "./components/DesktopActionsPanel";
 import HandoffPanel from "./components/HandoffPanel";
 import EscalationModal from "./components/EscalationModal";
 import StudyPlannerCloak from "./components/StudyPlannerCloak";
 import SettingsPrivacyModal from "./components/SettingsPrivacyModal";
+import { useAuraAgent } from "./hooks/useAuraAgent";
 
 const PAGES = [
   { id: "home", label: "Home" },
@@ -112,6 +114,19 @@ export default function App() {
     },
     [api, services?.healthcare?.available]
   );
+
+  const agent = useAuraAgent({
+    api,
+    services,
+    activeSession,
+    onAppendMessage: appendMessage,
+    onSetLanguage: setLanguage,
+    onNavigate: (tabId) => navigate(tabId),
+    onActivateCloak: activateCloak,
+    onOpenEscalation: openEscalation,
+    onPlanSelected: setActivePlanId,
+    cloaked,
+  });
 
   if (cloaked) {
     return <StudyPlannerCloak onExitCloak={() => activateCloak(false)} />;
@@ -245,7 +260,7 @@ export default function App() {
         </header>
 
         {/* Main Active Page */}
-        <main className="flex-1">
+        <main className={`flex-1 ${activeTab !== "talk" ? "pb-28" : ""}`}>
           {activeTab === "home" ? (
             <HomePage onNavigate={navigate} onOpenEscalation={openEscalation} />
           ) : null}
@@ -265,6 +280,9 @@ export default function App() {
               onOpenEscalation={openEscalation}
               onNavigateTab={navigate}
               onPlanSelected={setActivePlanId}
+              onAgentResponse={agent.executeStructuredActions}
+              actionBanner={agent.actionBanner}
+              pendingConfirmation={agent.pendingConfirmation}
             />
           ) : null}
 
@@ -275,6 +293,9 @@ export default function App() {
               sessionId={activeSession.sessionId}
               patientAlias={activeSession.patientAlias}
               language={activeSession.language}
+              agentState={agent.agentCareState}
+              pendingConfirmation={agent.pendingConfirmation}
+              onAskAura={agent.submitMessage}
               onOpenEscalation={openEscalation}
               onAppointmentCreated={(appt) => {
                 if (appt?.safebridge_plan_id) setActivePlanId(appt.safebridge_plan_id);
@@ -290,13 +311,18 @@ export default function App() {
               patientAlias={activeSession.patientAlias}
               language={activeSession.language}
               activePlanId={activePlanId}
+              agentState={agent.agentCareState}
               onPlanSelected={setActivePlanId}
               onOpenEscalation={openEscalation}
             />
           ) : null}
 
           {activeTab === "resources" ? (
-            <ResourcesPage onNavigate={navigate} onOpenEscalation={openEscalation} />
+            <ResourcesPage
+              onNavigate={navigate}
+              onOpenEscalation={openEscalation}
+              focusTopic={agent.agentCareState.resourceTopic}
+            />
           ) : null}
 
           {activeTab === "desktop" ? (
@@ -309,6 +335,7 @@ export default function App() {
               services={services}
               sessionId={activeSession.sessionId}
               patientAlias={activeSession.patientAlias}
+              agentState={agent.agentCareState}
             />
           ) : null}
 
@@ -360,6 +387,15 @@ export default function App() {
           resources={escalationState.resources}
           reason={escalationState.reason}
         />
+
+        {activeTab !== "talk" ? (
+          <PersistentVoiceDock
+            activeTab={activeTab}
+            agent={agent}
+            language={activeSession.language}
+            onOpenTalk={() => navigate("talk")}
+          />
+        ) : null}
       </div>
     </MotionConfig>
   );
