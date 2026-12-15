@@ -13,6 +13,213 @@ let activeAudioEl = null;
 let activeAudioUrl = null;
 let playbackGeneration = 0;
 
+// Shared mutable metrics object read at 60 FPS inside Three.js useFrame without GC churn.
+const audioMetrics = {
+  level: 0,
+  bass: 0,
+  treble: 0,
+  active: false,
+  source: "idle", // "idle" | "mic" | "tts_audio" | "browser_tts"
+};
+
+let micAudioCtx = null;
+let micMediaStream = null;
+let micRafId = null;
+let outAudioCtx = null;
+let outRafId = null;
+let synthRafId = null;
+
+export function getAudioMetrics() {
+  return audioMetrics;
+}
+
+export function pulseAudioMeter(intensity = 0.55, source = "mic") {
+  const clamped = Math.max(0, Math.min(1, Number(intensity) || 0));
+  audioMetrics.level = Math.max(audioMetrics.level, clamped);
+  audioMetrics.bass = Math.max(audioMetrics.bass, clamped * 0.85);
+  audioMetrics.treble = Math.max(audioMetrics.treble, clamped * 0.95);
+  audioMetrics.active = clamped > 0.02;
+  if (audioMetrics.active) {
+    audioMetrics.source = source;
+  }
+}
+
+function stopMicAudioMeter() {
+  if (micRafId !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(micRafId);
+    micRafId = null;
+  }
+  if (micMediaStream) {
+    try {
+      micMediaStream.getTracks().forEach((t) => t.stop());
+    } catch {
+      // ignore stream stop errors
+    }
+    micMediaStream = null;
+  }
+  if (micAudioCtx) {
+    try {
+      micAudioCtx.close();
+    } catch {
+      // ignore close errors
+    }
+    micAudioCtx = null;
+  }
+  if (audioMetrics.source === "mic") {
+    audioMetrics.level = 0;
+    audioMetrics.bass = 0;
+    audioMetrics.treble = 0;
+    audioMetrics.active = false;
+    audioMetrics.source = "idle";
+  }
+}
+
+function stopOutputMeters() {
+  if (outRafId !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(outRafId);
+    outRafId = null;
+  }
+  if (synthRafId !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(synthRafId);
+    synthRafId = null;
+  }
+  if (outAudioCtx) {
+    try {
+      outAudioCtx.close();
+    } catch {
+      // ignore
+    }
+    outAudioCtx = null;
+  }
+  if (audioMetrics.source === "tts_audio" || audioMetrics.source === "browser_tts") {
+    audioMetrics.level = 0;
+    audioMetrics.bass = 0;
+    audioMetrics.treble = 0;
+    audioMetrics.active = false;
+    audioMetrics.source = "idle";
+  }
+}
+
+async function startMicAudioMeter() {
+  if (
+    typeof window === "undefined" ||
+    typeof navigator === "undefined" ||
+    !navigator.mediaDevices?.getUserMedia ||
+    typeof requestAnimationFrame !== "function"
+  ) {
+    return;
+  }
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return;
+
+  stopMicAudioMeter();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    micMediaStream = stream;
+    const ctx = new AudioCtx();
+    micAudioCtx = ctx;
+    if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+      await ctx.resume();
+    }
+    const sourceNode = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 128;
+    analyser.smoothingTimeConstant = 0.72;
+    sourceNode.connect(analyser);
+
+    const bins = new Uint8Array(analyser.frequencyBinCount);
+    const sample = () => {
+      if (!micAudioCtx || micMediaStream !== stream) return;
+      analyser.getByteFrequencyData(bins);
+      let bassSum = 0;
+      let trebleSum = 0;
+      const bassCount = Math.min(8, bins.length);
+      const midStart = Math.min(8, bins.length);
+      const midEnd = Math.min(36, bins.length);
+      for (let i = 0; i < bassCount; i += 1) bassSum += bins[i];
+      for (let i = midStart; i < midEnd; i += 1) trebleSum += bins[i];
+      const bass = bassCount > 0 ? Math.min(1, bassSum / (bassCount * 185)) : 0;
+      const treble = midEnd > midStart ? Math.min(1, trebleSum / ((midEnd - midStart) * 165)) : 0;
+      audioMetrics.bass = bass;
+      audioMetrics.treble = treble;
+      audioMetrics.level = Math.min(1, bass * 0.55 + treble * 0.55);
+      audioMetrics.active = true;
+      audioMetrics.source = "mic";
+      micRafId = requestAnimationFrame(sample);
+    };
+    micRafId = requestAnimationFrame(sample);
+  } catch {
+    // Graceful fallback: orb still animates in listening state & pulses on transcripts.
+  }
+}
+
+function attachOutputAudioMeter(audioEl) {
+  if (typeof window === "undefined" || typeof requestAnimationFrame !== "function") return;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx || typeof audioEl?.play !== "function") return;
+  try {
+    const ctx = new AudioCtx();
+    if (typeof ctx.createMediaElementSource !== "function") {
+      ctx.close?.();
+      return;
+    }
+    outAudioCtx = ctx;
+    if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+      ctx.resume().catch(() => {});
+    }
+    const sourceNode = ctx.createMediaElementSource(audioEl);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 128;
+    analyser.smoothingTimeConstant = 0.75;
+    sourceNode.connect(analyser);
+    analyser.connect(ctx.destination);
+
+    const bins = new Uint8Array(analyser.frequencyBinCount);
+    const sample = () => {
+      if (activeAudioEl !== audioEl || !outAudioCtx) return;
+      analyser.getByteFrequencyData(bins);
+      let bassSum = 0;
+      let trebleSum = 0;
+      for (let i = 0; i < Math.min(10, bins.length); i += 1) bassSum += bins[i];
+      for (let i = 10; i < Math.min(40, bins.length); i += 1) trebleSum += bins[i];
+      audioMetrics.bass = Math.min(1, bassSum / (10 * 190));
+      audioMetrics.treble = Math.min(1, trebleSum / (30 * 165));
+      audioMetrics.level = Math.min(1, audioMetrics.bass * 0.5 + audioMetrics.treble * 0.6);
+      audioMetrics.active = true;
+      audioMetrics.source = "tts_audio";
+      outRafId = requestAnimationFrame(sample);
+    };
+    outRafId = requestAnimationFrame(sample);
+  } catch {
+    // Fallback gracefully without touching audio element playback.
+  }
+}
+
+function startSyntheticVoiceMeter() {
+  if (typeof requestAnimationFrame !== "function") {
+    pulseAudioMeter(0.5, "browser_tts");
+    return;
+  }
+  stopOutputMeters();
+  const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const tick = () => {
+    if (!lastSpokenRecord.isSpeaking) {
+      stopOutputMeters();
+      return;
+    }
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const t = (now - startedAt) * 0.001;
+    const cadence = 0.42 + 0.28 * Math.sin(t * 7.4) + 0.16 * Math.sin(t * 13.1);
+    audioMetrics.bass = Math.max(0.18, Math.min(0.9, cadence * 0.92));
+    audioMetrics.treble = Math.max(0.18, Math.min(0.95, 0.35 + 0.35 * Math.cos(t * 11.3)));
+    audioMetrics.level = Math.max(0.22, Math.min(0.95, cadence));
+    audioMetrics.active = true;
+    audioMetrics.source = "browser_tts";
+    synthRafId = requestAnimationFrame(tick);
+  };
+  synthRafId = requestAnimationFrame(tick);
+}
+
 const LANGUAGE_VOICE_NAME_HINTS = {
   en: /\b(india|indian|heera|ravi|neerja|prabhat|aditi|raveena|kajal|aria|samantha|google\s+uk|google\s+us)\b/i,
   hi: /\b(hindi|hin|lekha|kalpana|hemant|swara|madhur)\b|हिन्दी/i,
@@ -210,6 +417,9 @@ export function startSpeechRecognition({ languageCode, onTranscript, onError, on
       }
     }
     onTranscript?.({ finalText: finalText.trim(), interimText: interim.trim() });
+    if (interim || finalText) {
+      pulseAudioMeter(finalText ? 0.85 : 0.58, "mic");
+    }
   };
 
   recognition.onerror = (event) => {
@@ -229,19 +439,23 @@ export function startSpeechRecognition({ languageCode, onTranscript, onError, on
   };
 
   recognition.onend = () => {
+    stopMicAudioMeter();
     onEnd?.();
   };
 
   try {
     recognition.start();
+    startMicAudioMeter();
     return recognition;
   } catch (err) {
+    stopMicAudioMeter();
     onError?.(err?.message || "Could not start microphone.", "start-failed");
     return null;
   }
 }
 
 export function stopSpeechRecognition(recognition, { abort = true } = {}) {
+  stopMicAudioMeter();
   if (!recognition) return;
   try {
     if (abort && typeof recognition.abort === "function") {
@@ -255,6 +469,7 @@ export function stopSpeechRecognition(recognition, { abort = true } = {}) {
 }
 
 function cleanupAudioElement() {
+  stopOutputMeters();
   if (activeAudioEl) {
     try {
       activeAudioEl.onended = null;
@@ -319,6 +534,7 @@ function playBase64Audio({ base64Data, mimeType = "audio/wav", text, genId, onSt
     finish();
   };
 
+  attachOutputAudioMeter(audio);
   onStart?.({ mode: "gemini_tts" });
   const playPromise = audio.play();
   if (playPromise && typeof playPromise.catch === "function") {
@@ -371,6 +587,7 @@ export function speakText(text, languageCode = "en", { onStart, onEnd, onError }
   const markFinished = () => {
     if (finished) return;
     finished = true;
+    stopOutputMeters();
     lastSpokenRecord = { text, endedAt: Date.now(), isSpeaking: false };
     onEnd?.();
   };
@@ -378,7 +595,11 @@ export function speakText(text, languageCode = "en", { onStart, onEnd, onError }
   lastSpokenRecord = { text, endedAt: 0, isSpeaking: true };
   utterance.onstart = () => {
     lastSpokenRecord = { text, endedAt: 0, isSpeaking: true };
+    startSyntheticVoiceMeter();
     onStart?.({ mode: "browser_tts", voiceName: preferred.name });
+  };
+  utterance.onboundary = () => {
+    pulseAudioMeter(0.85, "browser_tts");
   };
   utterance.onend = markFinished;
   utterance.onerror = (evt) => {
@@ -387,6 +608,7 @@ export function speakText(text, languageCode = "en", { onStart, onEnd, onError }
   };
 
   try {
+    startSyntheticVoiceMeter();
     onStart?.({ mode: "browser_tts", voiceName: preferred.name });
     window.speechSynthesis.speak(utterance);
   } catch {
@@ -451,18 +673,27 @@ export async function speakWithFallback({
     lastSpokenRecord = { text: trimmed, endedAt: 0, isSpeaking: true };
     utterance.onstart = () => {
       lastSpokenRecord = { text: trimmed, endedAt: 0, isSpeaking: true };
+      startSyntheticVoiceMeter();
       onStart?.({ mode: "browser_tts", voiceName: preferred.name });
     };
-    utterance.onend = markFinished;
+    utterance.onboundary = () => {
+      pulseAudioMeter(0.85, "browser_tts");
+    };
+    utterance.onend = () => {
+      stopOutputMeters();
+      markFinished();
+    };
     utterance.onerror = () => {
       if (finished) return;
       finished = true;
+      stopOutputMeters();
       lastSpokenRecord = { text: trimmed, endedAt: Date.now(), isSpeaking: false };
       onStatusNotice?.(`Browser speech engine could not speak ${langMeta.label}; switching check...`);
       onEnd?.();
     };
 
     try {
+      startSyntheticVoiceMeter();
       onStart?.({ mode: "browser_tts", voiceName: preferred.name });
       window.speechSynthesis.speak(utterance);
       return { spoken: true, mode: "browser_tts", voiceName: preferred.name };
@@ -530,6 +761,7 @@ export function stopSpeaking() {
   playbackGeneration += 1;
   lastSpokenRecord = { ...lastSpokenRecord, isSpeaking: false, endedAt: Date.now() };
   cleanupAudioElement();
+  stopOutputMeters();
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
     try {
       window.speechSynthesis.cancel();

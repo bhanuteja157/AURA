@@ -2,7 +2,14 @@ import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import App from "../App";
-import { isLikelySelfEcho, selectVoiceForLanguage, speakText, stopSpeaking } from "../services/speechService";
+import {
+  getAudioMetrics,
+  isLikelySelfEcho,
+  pulseAudioMeter,
+  selectVoiceForLanguage,
+  speakText,
+  stopSpeaking,
+} from "../services/speechService";
 
 beforeEach(() => {
   localStorage.clear();
@@ -236,23 +243,28 @@ describe("AURA Frontend MVP", () => {
 
     render(<App />);
 
-    // Wait for Care & Booking tab after discovery
+    // Wait for discovery to complete cleanly before opening workspace drawer
     await waitFor(() => expect(screen.getByText("2/3 Online")).toBeInTheDocument());
 
-    // 1. Care & Booking
+    // 1. Care & Booking (opened from clean slide-over navigation menu)
+    fireEvent.click(screen.getByLabelText("Open navigation menu"));
     fireEvent.click(screen.getByText("Care & Booking"));
     await waitFor(() => expect(screen.getByText(/NIMHANS Outpatient Psychiatry Clinic/i)).toBeInTheDocument());
     fireEvent.click(screen.getByText("Book Simulated Appointment"));
     await waitFor(() => expect(screen.getByText(/SIM-MEERA1/i)).toBeInTheDocument());
+    fireEvent.click(screen.getByText("Back to Voice Sanctuary"));
 
     // 2. SafeBridge conversational state transition (no checkboxes)
+    fireEvent.click(screen.getByLabelText("Open navigation menu"));
     fireEvent.click(screen.getByText("SafeBridge"));
     await waitFor(() => expect(screen.getByText(/Day 1: Gentle Daily Wellbeing Check-In/i)).toBeInTheDocument());
     expect(document.querySelectorAll('input[type="checkbox"]').length).toBe(0);
     fireEvent.click(screen.getByText("Accept"));
     await waitFor(() => expect(screen.getByText("accepted")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("Back to Voice Sanctuary"));
 
     // 3. Clinical Handoff preview -> approve -> PDF
+    fireEvent.click(screen.getByLabelText("Open navigation menu"));
     fireEvent.click(screen.getByText("Clinical Handoff"));
     fireEvent.click(screen.getByText("Preview Clinical Summary"));
     await waitFor(() => expect(screen.getByText(/hdraft_meera/i)).toBeInTheDocument());
@@ -260,8 +272,10 @@ describe("AURA Frontend MVP", () => {
     await waitFor(() => expect(screen.getByText(/Patient Approved/i)).toBeInTheDocument());
     fireEvent.click(screen.getByText("Generate 1-Page Handoff PDF"));
     await waitFor(() => expect(screen.getByText("Download 1-Page PDF")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("Back to Voice Sanctuary"));
 
     // 4. Desktop Companion consent flow
+    fireEvent.click(screen.getByLabelText("Open navigation menu"));
     fireEvent.click(screen.getByText("Desktop Companion"));
     await waitFor(() => expect(screen.getByText("Propose Calm Minimize")).toBeInTheDocument());
     fireEvent.click(screen.getByText("Propose Calm Minimize"));
@@ -722,5 +736,39 @@ describe("AURA Frontend MVP", () => {
     expect(ttsRequests[0].language).toBe("ta");
     expect(ttsRequests[0].cloud_consent).toBe(true);
     await waitFor(() => expect(audioPlayedSrcs.length).toBe(1));
+  });
+
+  it("renders minimal fullscreen voice-first sanctuary with audio-reactive states and collapsible drawers", async () => {
+    const { container } = render(<App />);
+
+    // Dashboard panels stay hidden from main fullscreen stage until explicitly opened
+    expect(screen.queryByText("Book Simulated Appointment")).not.toBeInTheDocument();
+    expect(screen.queryByText("SafeBridge Adaptive Bridge")).not.toBeInTheDocument();
+    expect(screen.queryByText("Conversation History")).not.toBeInTheDocument();
+
+    // Audio-reactive meter and orb state indicator exist cleanly
+    const orbContainer = container.querySelector("[data-orb-state]");
+    expect(orbContainer?.getAttribute("data-orb-state")).toBe("idle");
+    expect(screen.getByTestId("audio-reactive-spectrum")).toBeInTheDocument();
+
+    pulseAudioMeter(0.82, "mic");
+    const metrics = getAudioMetrics();
+    expect(metrics.active).toBe(true);
+    expect(metrics.level).toBeGreaterThanOrEqual(0.8);
+
+    // Mute flips orb cleanly to muted state
+    fireEvent.click(screen.getByText("Mute Mic"));
+    expect(container.querySelector("[data-orb-state]")?.getAttribute("data-orb-state")).toBe("muted");
+
+    // Conversation History opens cleanly in slide-over drawer
+    fireEvent.click(screen.getByLabelText("Open conversation history"));
+    expect(screen.getByText("Conversation History")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Close conversation history"));
+
+    // Navigation drawer opens workspace links and hides cleanly
+    fireEvent.click(screen.getByLabelText("Open navigation menu"));
+    expect(screen.getByText("Care & Booking")).toBeInTheDocument();
+    expect(screen.getByText("Desktop Companion")).toBeInTheDocument();
+    expect(document.querySelectorAll('input[type="checkbox"]').length).toBe(0);
   });
 });

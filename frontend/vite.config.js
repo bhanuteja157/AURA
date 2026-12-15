@@ -12,6 +12,14 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          three_vendor: ["three", "@react-three/fiber"],
+          motion_vendor: ["framer-motion"],
+        },
+      },
+    },
   },
   test: {
     environment: "jsdom",

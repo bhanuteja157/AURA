@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   Send,
   Volume2,
@@ -18,6 +19,7 @@ import {
   MonitorCheck,
   Download,
   SlidersHorizontal,
+  History,
   X,
 } from "lucide-react";
 import VoiceOrb from "./VoiceOrb";
@@ -71,6 +73,7 @@ export default function SanctuaryChat({
   const [speechSourceLabel, setSpeechSourceLabel] = useState("");
   const [pendingCloudVoiceReply, setPendingCloudVoiceReply] = useState(null);
   const [toolsDrawerOpen, setToolsDrawerOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [nextContext, setNextContext] = useState(null);
   const [breakBanner, setBreakBanner] = useState(null);
   const [speechCaps, setSpeechCaps] = useState(() => getSpeechCapabilities());
@@ -95,9 +98,8 @@ export default function SanctuaryChat({
 
   const recognitionRef = useRef(null);
   const resumeTimerRef = useRef(null);
-  const messagesEndRef = useRef(null);
+  const historyEndRef = useRef(null);
 
-  // Refs avoid stale closures inside asynchronous SpeechRecognition / SpeechSynthesis / Audio callbacks.
   const voiceSessionRef = useRef(voiceSessionActive);
   const micMutedRef = useRef(micMuted);
   const autoSpeakRef = useRef(autoSpeak);
@@ -109,13 +111,11 @@ export default function SanctuaryChat({
   const currentLangMeta = SUPPORTED_LANGUAGES.find((l) => l.code === currentLang) || SUPPORTED_LANGUAGES[0];
   const langCaps = speechCaps.voicesByLang?.[currentLang] || {};
 
-  // Subscribe cleanly to browser `voiceschanged` so regional voices update as soon as loaded.
   useEffect(() => {
     setSpeechCaps(getSpeechCapabilities());
-    const unsubscribe = subscribeVoicesChanged((nextCaps) => {
+    return subscribeVoicesChanged((nextCaps) => {
       setSpeechCaps(nextCaps);
     });
-    return unsubscribe;
   }, []);
 
   useEffect(() => {
@@ -143,8 +143,10 @@ export default function SanctuaryChat({
   }, [aiInsights.cloudConsentGranted]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [activeSession?.messages?.length]);
+    if (historyOpen) {
+      historyEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [activeSession?.messages?.length, historyOpen]);
 
   const clearScheduledResume = useCallback(() => {
     if (resumeTimerRef.current) {
@@ -165,7 +167,6 @@ export default function SanctuaryChat({
     [clearScheduledResume]
   );
 
-  // Cleanup microphone & audio playback cleanly on unmount.
   useEffect(() => {
     return () => {
       clearScheduledResume();
@@ -174,7 +175,6 @@ export default function SanctuaryChat({
     };
   }, [clearScheduledResume]);
 
-  // Sync optional background context (SafeBridge next cue, Desktop break timer, anonymous AI session state).
   useEffect(() => {
     let cancelled = false;
     async function loadSessionContext() {
@@ -218,7 +218,7 @@ export default function SanctuaryChat({
             }));
           }
         } catch {
-          // new anonymous session not yet persisted on backend
+          // session created on first AI turn
         }
       }
     }
@@ -314,7 +314,6 @@ export default function SanctuaryChat({
         return;
       }
 
-      // Pause recognition so AURA never transcribes its own speaker output.
       stopListening(true);
       const targetLang = langOverride || currentLangRef.current;
       const targetMeta = SUPPORTED_LANGUAGES.find((l) => l.code === targetLang) || SUPPORTED_LANGUAGES[0];
@@ -361,20 +360,19 @@ export default function SanctuaryChat({
     onSetLanguage(nextLang);
     stopSpeaking();
     setPendingCloudVoiceReply(null);
-    setSpeechCaps(getSpeechCapabilities());
+    const caps = getSpeechCapabilities();
+    setSpeechCaps(caps);
 
     const meta = SUPPORTED_LANGUAGES.find((l) => l.code === nextLang) || SUPPORTED_LANGUAGES[0];
-    const caps = getSpeechCapabilities();
     const voiceInfo = caps.voicesByLang?.[nextLang];
     if (!voiceInfo?.ttsVoiceAvailable && !cloudConsentRef.current) {
       setSpeechNotice(
-        `Switched to ${meta.label} (${meta.speechLocale}). No native browser voice detected; allow Gemini Cloud Voice for spoken replies.`
+        `Switched to ${meta.label} (${meta.speechLocale}). No native browser voice detected; allow Gemini Cloud Voice to speak aloud.`
       );
     } else {
       setSpeechNotice("");
     }
 
-    // Re-bind live SpeechRecognition locale immediately when switching mid-conversation.
     if (voiceSessionRef.current && !micMutedRef.current && orbStateRef.current === "listening") {
       beginListening(nextLang);
     }
@@ -543,13 +541,13 @@ export default function SanctuaryChat({
             return;
           }
         } catch {
-          // handled honestly below
+          // handled below
         }
       }
 
       const offlineNotice = triage
         ? `SafeBridge check recorded (severity: ${triage.severity}). ${triage.guidance} Note: AI Engine (port 8002) is currently offline, so live AI conversational generation is unavailable.`
-        : "AI Engine (port 8002) is currently offline. Live SafeBridge triage, care discovery, check-ins, and handoff tools remain available in the tabs above.";
+        : "AI Engine (port 8002) is currently offline. Live SafeBridge triage, care discovery, check-ins, and handoff tools remain available in the menu.";
       onAppendMessage({
         role: "system",
         text: offlineNotice,
@@ -722,21 +720,24 @@ export default function SanctuaryChat({
   const showConsentPrompt =
     (aiInsights.cloudConsentRequired && !aiInsights.cloudConsentGranted) || Boolean(pendingCloudVoiceReply);
 
+  const messages = activeSession?.messages || [];
+  const latestMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+
   return (
-    <div className="relative mx-auto flex max-w-3xl flex-col">
-      {/* Compact Top Voice Strip (Drawer Trigger + 5 Language Pills + Subtle AI Mode Pill) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
+    <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col justify-between px-4 pb-5 pt-1">
+      {/* Floating Compact Language & Drawer Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => setToolsDrawerOpen(true)}
-          className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-slate-300 transition hover:border-teal-400/40 hover:text-white"
+          className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-slate-300 backdrop-blur-md transition hover:border-teal-400/40 hover:text-white"
         >
           <SlidersHorizontal className="h-3.5 w-3.5 text-teal-300" />
-          <span>Sessions &amp; Tools</span>
+          <span>Sessions &amp; Check-In</span>
         </button>
 
         <div
-          className="flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/10 bg-white/[0.03] p-1"
+          className="flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/10 bg-white/[0.03] p-1 backdrop-blur-md"
           role="group"
           aria-label="Language selector"
         >
@@ -750,7 +751,7 @@ export default function SanctuaryChat({
                 className={`rounded-full px-2.5 py-1 text-xs font-medium transition ${
                   selected
                     ? "bg-teal-400/20 text-teal-100"
-                    : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200"
+                    : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200"
                 }`}
               >
                 {lang.nativeLabel}
@@ -759,59 +760,31 @@ export default function SanctuaryChat({
           })}
         </div>
 
-        <span
-          className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${
-            services?.ai?.geminiConfigured || aiInsights.openaiUsed
-              ? "border-emerald-400/25 bg-emerald-500/10 text-emerald-200"
-              : "border-white/10 bg-white/[0.03] text-slate-400"
-          }`}
-        >
-          {aiModeBadge}
-        </span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setHistoryOpen(true)}
+            aria-label="Open conversation history"
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-slate-300 backdrop-blur-md transition hover:border-teal-400/40 hover:text-white"
+          >
+            <History className="h-3.5 w-3.5 text-teal-300" />
+            <span>History ({messages.length})</span>
+          </button>
+
+          <span
+            className={`rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur-md ${
+              services?.ai?.geminiConfigured || aiInsights.openaiUsed
+                ? "border-emerald-400/25 bg-emerald-500/10 text-emerald-200"
+                : "border-white/10 bg-white/[0.03] text-slate-400"
+            }`}
+          >
+            {aiModeBadge}
+          </span>
+        </div>
       </div>
 
-      {/* Contextual Alerts (Hidden unless active) */}
-      {breakBanner &&
-      (breakBanner.break_recommended ||
-        breakBanner.conversation_paused ||
-        breakBanner.state === "on_break" ||
-        breakBanner.state === "awaiting_patient_response") ? (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-100 backdrop-blur">
-          <span className="inline-flex items-center gap-2">
-            <Coffee className="h-4 w-4 text-amber-300" />
-            {breakBanner.voice_prompt || "You have been focusing steadily — consider a calm 5-minute break."}
-          </span>
-          <div className="flex items-center gap-2">
-            {breakBanner.awaiting_patient_response ? (
-              <button
-                type="button"
-                onClick={() => submitMessage("I'm back and ready to continue calmly")}
-                className="rounded-full bg-emerald-400/25 px-3 py-1 font-medium text-emerald-100 hover:bg-emerald-400/35"
-              >
-                Resume Session
-              </button>
-            ) : breakBanner.break_recommended ? (
-              <button
-                type="button"
-                onClick={() => submitMessage("Start a 5 minute break")}
-                className="rounded-full bg-amber-400/25 px-3 py-1 font-medium text-amber-100 hover:bg-amber-400/35"
-              >
-                Start 5m Break
-              </button>
-            ) : null}
-            <button
-              type="button"
-              onClick={() => onNavigateTab("desktop")}
-              className="rounded-full bg-white/10 px-3 py-1 font-medium text-amber-100 hover:bg-white/15"
-            >
-              Manage Break
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {/* Central Voice Sanctuary Hero */}
-      <section className="flex flex-col items-center">
+      {/* Fullscreen Centerpiece Stage (3D Orb + Floating Live Response Whisper) */}
+      <div className="flex flex-1 flex-col items-center justify-center py-2">
         <VoiceOrb
           state={orbState}
           recognitionSupported={speechCaps.recognitionSupported}
@@ -822,12 +795,12 @@ export default function SanctuaryChat({
           interimTranscript={interimText}
         />
 
-        {/* Minimal Frosted Voice Action Pill Bar */}
-        <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+        {/* Minimal Frosted Voice Transport Controls */}
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
           <button
             type="button"
             onClick={handleToggleMute}
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium backdrop-blur-md transition ${
               micMuted
                 ? "border-amber-400/50 bg-amber-500/15 text-amber-100"
                 : "border-white/10 bg-white/[0.04] text-slate-300 hover:border-teal-400/40"
@@ -840,7 +813,7 @@ export default function SanctuaryChat({
           <button
             type="button"
             onClick={handleCancelOrInterrupt}
-            className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-slate-300 transition hover:border-rose-400/45 hover:text-rose-100"
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-slate-300 backdrop-blur-md transition hover:border-rose-400/45 hover:text-rose-100"
           >
             <Square className="h-3 w-3 text-rose-300" />
             {orbState === "speaking" ? "Interrupt" : "Stop Voice"}
@@ -852,145 +825,210 @@ export default function SanctuaryChat({
               if (autoSpeak) stopSpeaking();
               setAutoSpeak((v) => !v);
             }}
-            className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-slate-300 transition hover:border-teal-400/40"
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-slate-300 backdrop-blur-md transition hover:border-teal-400/40"
           >
             {autoSpeak ? <Volume2 className="h-3.5 w-3.5 text-teal-300" /> : <VolumeX className="h-3.5 w-3.5 text-slate-400" />}
             {autoSpeak ? "Voice Reply On" : "Voice Reply Muted"}
           </button>
         </div>
 
-        <p className="mt-2 text-[11px] text-slate-500">
+        <p className="mt-1.5 text-[11px] text-slate-500">
           {currentLangMeta.speechLocale} •{" "}
           {langCaps.ttsVoiceAvailable
             ? `Browser voice ready (${langCaps.voiceName})`
             : aiInsights.cloudConsentGranted
               ? "Gemini Cloud Voice ready"
-              : "Text-first locally (opt in to Gemini Voice if needed)"}
+              : "On-device mode (opt in for Gemini Cloud Voice)"}
         </p>
-      </section>
 
-      {speechNotice ? (
-        <div className="mt-3 flex items-center gap-2 rounded-2xl border border-sky-400/25 bg-sky-500/10 px-4 py-2 text-xs text-sky-200">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{speechNotice}</span>
-        </div>
-      ) : null}
-
-      {/* Inline Consent / Reflection / Desktop Action Prompts (Zero checkboxes; hidden unless active) */}
-      {aiInsights.screening?.active ? (
-        <div className="mt-3 rounded-2xl border border-teal-400/30 bg-teal-950/35 p-4 text-xs backdrop-blur">
-          <div className="flex items-center justify-between text-teal-200">
-            <span className="font-semibold uppercase">
-              {aiInsights.screening.instrument} Reflection ({aiInsights.screening.current_index + 1}/{aiInsights.screening.total_questions})
-            </span>
-            <span>Non-diagnostic • Speak or tap</span>
-          </div>
-          <p className="mt-1.5 text-sm text-white">{aiInsights.screening.current_question}</p>
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {SCREENING_ANSWERS.map((ans) => (
-              <button
-                key={ans.value}
-                type="button"
-                onClick={() => handleAnswerScreening(ans.value)}
-                className="rounded-full border border-teal-400/35 bg-teal-500/15 px-3 py-1 text-[11px] font-medium text-teal-100 hover:bg-teal-500/30"
+        {/* Contextual Floating Banners (Only Mounted When Active) */}
+        <div className="mt-3 w-full max-w-2xl space-y-2.5">
+          <AnimatePresence>
+            {speechNotice ? (
+              <motion.div
+                key="speech-notice"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                className="flex items-center gap-2 rounded-2xl border border-sky-400/25 bg-sky-500/10 px-4 py-2 text-xs text-sky-200 backdrop-blur-md"
               >
-                {ans.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      ) : null}
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{speechNotice}</span>
+              </motion.div>
+            ) : null}
 
-      {showConsentPrompt ? (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-400/30 bg-amber-950/25 px-4 py-3 text-xs text-amber-100 backdrop-blur">
-          <div className="max-w-lg">
-            <div className="font-semibold text-amber-200">
-              Informed Cloud AI Consent
-            </div>
-            <p className="mt-0.5 text-slate-300">
-              {pendingCloudVoiceReply
-                ? `Your browser has no native ${currentLangMeta.label} (${currentLangMeta.speechLocale}) voice. Allow Gemini Cloud Voice & AI (privacy protected) to hear responses spoken clearly.`
-                : "Sensitive health details stay strictly on this device unless you consent to Gemini / OpenAI assistance."}
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => handleCloudConsent(true)}
-              className="rounded-full bg-teal-400 px-3.5 py-1.5 font-semibold text-slate-950 hover:bg-teal-300"
-            >
-              Allow Consented Cloud AI
-            </button>
-            <button
-              type="button"
-              onClick={() => handleCloudConsent(false)}
-              className="rounded-full border border-white/15 bg-slate-900/70 px-3.5 py-1.5 text-slate-200 hover:bg-slate-800"
-            >
-              Keep Strictly Local
-            </button>
-          </div>
-        </div>
-      ) : null}
+            {breakBanner &&
+            (breakBanner.break_recommended ||
+              breakBanner.conversation_paused ||
+              breakBanner.state === "on_break" ||
+              breakBanner.state === "awaiting_patient_response") ? (
+              <motion.div
+                key="break-banner"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-100 backdrop-blur-md"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Coffee className="h-4 w-4 text-amber-300" />
+                  {breakBanner.voice_prompt || "You have been focusing steadily — consider a calm 5-minute break."}
+                </span>
+                <div className="flex items-center gap-2">
+                  {breakBanner.awaiting_patient_response ? (
+                    <button
+                      type="button"
+                      onClick={() => submitMessage("I'm back and ready to continue calmly")}
+                      className="rounded-full bg-emerald-400/25 px-3 py-1 font-medium text-emerald-100 hover:bg-emerald-400/35"
+                    >
+                      Resume Session
+                    </button>
+                  ) : breakBanner.break_recommended ? (
+                    <button
+                      type="button"
+                      onClick={() => submitMessage("Start a 5 minute break")}
+                      className="rounded-full bg-amber-400/25 px-3 py-1 font-medium text-amber-100 hover:bg-amber-400/35"
+                    >
+                      Start 5m Break
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab("desktop")}
+                    className="rounded-full bg-white/10 px-3 py-1 font-medium text-amber-100 hover:bg-white/15"
+                  >
+                    Manage Break
+                  </button>
+                </div>
+              </motion.div>
+            ) : null}
 
-      {aiInsights.desktopTask && ["proposed", "paused", "running"].includes(aiInsights.desktopTask.state) ? (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-sky-400/30 bg-sky-950/30 px-4 py-3 text-xs text-sky-100 backdrop-blur">
-          <div>
-            <div className="flex items-center gap-1.5 font-semibold text-sky-200">
-              <MonitorCheck className="h-4 w-4" />
-              Desktop Consent Request ({aiInsights.desktopTask.state})
-            </div>
-            <p className="mt-0.5 text-slate-200">{aiInsights.desktopTask.human_summary}</p>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => submitMessage("Yes, go ahead")}
-              className="rounded-full bg-teal-400 px-3.5 py-1.5 font-semibold text-slate-950 hover:bg-teal-300"
-            >
-              Yes, Go Ahead
-            </button>
-            <button
-              type="button"
-              onClick={() => submitMessage("No, cancel that")}
-              className="rounded-full border border-white/15 bg-slate-900/70 px-3.5 py-1.5 text-slate-200 hover:bg-slate-800"
-            >
-              No / Cancel
-            </button>
-          </div>
-        </div>
-      ) : null}
+            {aiInsights.screening?.active ? (
+              <motion.div
+                key="screening-prompt"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                className="rounded-2xl border border-teal-400/30 bg-teal-950/40 p-4 text-xs backdrop-blur-md"
+              >
+                <div className="flex items-center justify-between text-teal-200">
+                  <span className="font-semibold uppercase">
+                    {aiInsights.screening.instrument} Reflection ({aiInsights.screening.current_index + 1}/{aiInsights.screening.total_questions})
+                  </span>
+                  <span>Non-diagnostic • Speak or tap</span>
+                </div>
+                <p className="mt-1.5 text-sm text-white">{aiInsights.screening.current_question}</p>
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {SCREENING_ANSWERS.map((ans) => (
+                    <button
+                      key={ans.value}
+                      type="button"
+                      onClick={() => handleAnswerScreening(ans.value)}
+                      className="rounded-full border border-teal-400/35 bg-teal-500/15 px-3 py-1 text-[11px] font-medium text-teal-100 hover:bg-teal-500/30"
+                    >
+                      {ans.label}
+                    </button>
+                  ))}
+                </div>
+              </motion.div>
+            ) : null}
 
-      {/* Breathable Floating Conversation Stream */}
-      <div className="mt-4 max-h-[340px] min-h-[160px] space-y-3 overflow-y-auto px-1 py-2">
-        {(activeSession?.messages || []).map((msg) => {
-          const isUser = msg.role === "user";
-          const isSystem = msg.role === "system";
-          const hasEmpathyTags =
-            !isUser &&
-            !isSystem &&
-            ((msg.meta?.emotionalConcerns?.length || 0) > 0 || (msg.meta?.practicalStressors?.length || 0) > 0);
-          return (
-            <div key={msg.id} className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}>
-              <div
-                className={`max-w-[85%] rounded-3xl px-4 py-3 text-sm leading-relaxed ${
-                  isUser
-                    ? "border border-teal-400/25 bg-teal-500/15 text-teal-50"
-                    : isSystem
-                      ? "border border-amber-400/20 bg-amber-500/10 text-xs text-amber-100"
-                      : "border border-white/5 bg-white/[0.04] text-slate-100"
+            {showConsentPrompt ? (
+              <motion.div
+                key="cloud-consent"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-400/30 bg-amber-950/30 px-4 py-3 text-xs text-amber-100 backdrop-blur-md"
+              >
+                <div className="max-w-lg">
+                  <div className="font-semibold text-amber-200">Informed Cloud AI Consent</div>
+                  <p className="mt-0.5 text-slate-300">
+                    {pendingCloudVoiceReply
+                      ? `Your browser lacks a native ${currentLangMeta.label} (${currentLangMeta.speechLocale}) voice. Allow Gemini Cloud Voice & AI (privacy protected) to hear responses clearly.`
+                      : "Sensitive health details stay strictly on this device unless you consent to Gemini / OpenAI assistance."}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleCloudConsent(true)}
+                    className="rounded-full bg-teal-400 px-3.5 py-1.5 font-semibold text-slate-950 hover:bg-teal-300"
+                  >
+                    Allow Consented Cloud AI
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCloudConsent(false)}
+                    className="rounded-full border border-white/15 bg-slate-900/70 px-3.5 py-1.5 text-slate-200 hover:bg-slate-800"
+                  >
+                    Keep Strictly Local
+                  </button>
+                </div>
+              </motion.div>
+            ) : null}
+
+            {aiInsights.desktopTask && ["proposed", "paused", "running"].includes(aiInsights.desktopTask.state) ? (
+              <motion.div
+                key="desktop-consent"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-sky-400/30 bg-sky-950/35 px-4 py-3 text-xs text-sky-100 backdrop-blur-md"
+              >
+                <div>
+                  <div className="flex items-center gap-1.5 font-semibold text-sky-200">
+                    <MonitorCheck className="h-4 w-4" />
+                    Desktop Consent Request ({aiInsights.desktopTask.state})
+                  </div>
+                  <p className="mt-0.5 text-slate-200">{aiInsights.desktopTask.human_summary}</p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => submitMessage("Yes, go ahead")}
+                    className="rounded-full bg-teal-400 px-3.5 py-1.5 font-semibold text-slate-950 hover:bg-teal-300"
+                  >
+                    Yes, Go Ahead
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => submitMessage("No, cancel that")}
+                    className="rounded-full border border-white/15 bg-slate-900/70 px-3.5 py-1.5 text-slate-200 hover:bg-slate-800"
+                  >
+                    No / Cancel
+                  </button>
+                </div>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
+
+          {/* Latest Conversational Whisper Card */}
+          <AnimatePresence mode="wait">
+            {latestMessage ? (
+              <motion.div
+                key={latestMessage.id}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.22 }}
+                className={`rounded-3xl border px-5 py-3.5 text-sm leading-relaxed backdrop-blur-md ${
+                  latestMessage.role === "system"
+                    ? "border-amber-400/20 bg-amber-500/10 text-xs text-amber-100"
+                    : "border-white/10 bg-white/[0.04] text-slate-100"
                 }`}
               >
-                <p className="whitespace-pre-wrap">{msg.text}</p>
+                <p className="whitespace-pre-wrap text-center sm:text-left">{latestMessage.text}</p>
 
-                {msg.meta?.clarificationNeeded ? (
+                {latestMessage.meta?.clarificationNeeded ? (
                   <div className="mt-2 inline-block rounded-full border border-amber-400/35 bg-amber-500/10 px-2.5 py-0.5 text-[10px] font-medium text-amber-200">
                     Clarification Needed Before Action
                   </div>
                 ) : null}
 
-                {hasEmpathyTags ? (
+                {(latestMessage.meta?.emotionalConcerns?.length || 0) > 0 ||
+                (latestMessage.meta?.practicalStressors?.length || 0) > 0 ? (
                   <div className="mt-2 flex flex-wrap gap-1.5">
-                    {(msg.meta.emotionalConcerns || []).map((c) => (
+                    {(latestMessage.meta.emotionalConcerns || []).map((c) => (
                       <span
                         key={`em_${c}`}
                         className="rounded-full border border-teal-400/25 bg-teal-500/10 px-2 py-0.5 text-[10px] text-teal-200"
@@ -998,7 +1036,7 @@ export default function SanctuaryChat({
                         {c.replace(/_/g, " ")}
                       </span>
                     ))}
-                    {(msg.meta.practicalStressors || []).map((s) => (
+                    {(latestMessage.meta.practicalStressors || []).map((s) => (
                       <span
                         key={`st_${s}`}
                         className="rounded-full border border-indigo-400/25 bg-indigo-500/10 px-2 py-0.5 text-[10px] text-indigo-200"
@@ -1009,15 +1047,15 @@ export default function SanctuaryChat({
                   </div>
                 ) : null}
 
-                {msg.meta?.personalizedActivity ? (
-                  <p className="mt-2 rounded-2xl border border-emerald-400/20 bg-emerald-950/25 px-3 py-1.5 text-xs text-emerald-100">
-                    <strong className="text-emerald-200">Personalized Step:</strong> {msg.meta.personalizedActivity}
+                {latestMessage.meta?.personalizedActivity ? (
+                  <p className="mt-2 rounded-2xl border border-emerald-400/20 bg-emerald-950/30 px-3 py-1.5 text-xs text-emerald-100">
+                    <strong className="text-emerald-200">Personalized Step:</strong> {latestMessage.meta.personalizedActivity}
                   </p>
                 ) : null}
 
-                {msg.meta?.providers?.length > 0 ? (
+                {latestMessage.meta?.providers?.length > 0 ? (
                   <div className="mt-2 flex flex-wrap gap-1.5">
-                    {msg.meta.providers.map((prov) => (
+                    {latestMessage.meta.providers.map((prov) => (
                       <button
                         key={prov.provider_id}
                         type="button"
@@ -1030,9 +1068,9 @@ export default function SanctuaryChat({
                   </div>
                 ) : null}
 
-                {msg.meta?.downloadUrl ? (
+                {latestMessage.meta?.downloadUrl ? (
                   <a
-                    href={msg.meta.downloadUrl}
+                    href={latestMessage.meta.downloadUrl}
                     target="_blank"
                     rel="noreferrer"
                     className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-emerald-400 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-300"
@@ -1042,28 +1080,36 @@ export default function SanctuaryChat({
                   </a>
                 ) : null}
 
-                {!isUser && !isSystem ? (
-                  <div className="mt-2 flex items-center gap-3 text-[11px] text-slate-400">
+                {latestMessage.role === "assistant" ? (
+                  <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
                     <button
                       type="button"
-                      onClick={() => speakResponse(msg.spokenText || msg.text, msg.language || currentLang)}
+                      onClick={() => speakResponse(latestMessage.spokenText || latestMessage.text, latestMessage.language || currentLang)}
                       className="inline-flex items-center gap-1 text-teal-300 hover:text-teal-200"
                     >
                       <Volume2 className="h-3 w-3" /> Listen
                     </button>
+                    {messages.length > 1 ? (
+                      <button
+                        type="button"
+                        onClick={() => setHistoryOpen(true)}
+                        className="text-slate-400 hover:text-teal-200"
+                      >
+                        View all {messages.length} turns
+                      </button>
+                    ) : null}
                   </div>
                 ) : null}
-              </div>
-            </div>
-          );
-        })}
-        <div ref={messagesEndRef} />
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
+        </div>
       </div>
 
-      {/* Optional Minimal Text Input Pill */}
+      {/* Bottom Floating Optional Text Input */}
       <form
         onSubmit={handleSend}
-        className="mt-3 flex items-center gap-2 rounded-full border border-white/10 bg-slate-900/70 px-3 py-1.5 backdrop-blur-md focus-within:border-teal-400/45"
+        className="mx-auto flex w-full max-w-2xl items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 backdrop-blur-xl transition focus-within:border-teal-400/45"
       >
         <input
           type="text"
@@ -1083,152 +1129,232 @@ export default function SanctuaryChat({
         </button>
       </form>
 
-      {/* Hidden Slide-Over Drawer for Sessions, Reflections & Secondary Care Context */}
-      {toolsDrawerOpen ? (
-        <div className="fixed inset-0 z-40 flex justify-start bg-slate-950/65 backdrop-blur-sm">
-          <div className="flex h-full w-full max-w-sm flex-col gap-4 overflow-y-auto border-r border-white/10 bg-[#071121] p-5 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
-              <div>
-                <h2 className="text-sm font-semibold text-white">Sessions &amp; Care Tools</h2>
-                <p className="text-[11px] text-slate-400">
-                  Local ID: <span className="font-mono text-teal-300">{activeSession?.sessionId}</span>
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setToolsDrawerOpen(false)}
-                aria-label="Close sessions drawer"
-                className="rounded-full p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Anonymous Sessions */}
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-teal-200">Anonymous Sessions</span>
+      {/* Collapsible Right Drawer: Full Conversation History */}
+      <AnimatePresence>
+        {historyOpen ? (
+          <motion.div
+            key="history-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setHistoryOpen(false)}
+            className="fixed inset-0 z-40 flex justify-end bg-slate-950/60 backdrop-blur-sm"
+          >
+            <motion.aside
+              key="history-panel"
+              initial={{ x: 380 }}
+              animate={{ x: 0 }}
+              exit={{ x: 380 }}
+              transition={{ type: "spring", stiffness: 320, damping: 32 }}
+              onClick={(e) => e.stopPropagation()}
+              className="flex h-full w-full max-w-md flex-col border-l border-white/10 bg-[#071121]/95 p-5 shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <h2 className="text-sm font-semibold text-white">Conversation History</h2>
                 <button
                   type="button"
-                  onClick={() => onNewSession()}
-                  className="inline-flex items-center gap-1 rounded-full bg-teal-500/20 px-2.5 py-1 text-xs font-medium text-teal-200 hover:bg-teal-500/30"
+                  onClick={() => setHistoryOpen(false)}
+                  aria-label="Close conversation history"
+                  className="rounded-full p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
                 >
-                  <Plus className="h-3.5 w-3.5" /> New
+                  <X className="h-4 w-4" />
                 </button>
               </div>
-              <input
-                type="text"
-                value={activeSession?.patientAlias || ""}
-                onChange={(e) => onUpdateAlias(e.target.value)}
-                placeholder="Optional local alias (e.g., Meera)"
-                className="w-full rounded-xl border border-slate-700/80 bg-slate-900/70 px-3 py-2 text-xs text-slate-100 focus:border-teal-400 focus:outline-none"
-              />
-              <div className="max-h-44 space-y-1.5 overflow-y-auto">
-                {sessions.map((s) => {
-                  const active = s.sessionId === activeSession?.sessionId;
+              <div className="mt-4 flex-1 space-y-3 overflow-y-auto pr-1">
+                {messages.map((msg) => {
+                  const isUser = msg.role === "user";
+                  const isSystem = msg.role === "system";
                   return (
-                    <div
-                      key={s.sessionId}
-                      className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs ${
-                        active
-                          ? "border-teal-400/50 bg-teal-500/15 text-teal-100"
-                          : "border-slate-800 bg-slate-900/40 text-slate-300"
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onSelectSession(s.sessionId);
-                          setToolsDrawerOpen(false);
-                        }}
-                        className="flex flex-1 items-center gap-2 text-left"
+                    <div key={msg.id} className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}>
+                      <div
+                        className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
+                          isUser
+                            ? "border border-teal-400/25 bg-teal-500/15 text-teal-50"
+                            : isSystem
+                              ? "border border-amber-400/20 bg-amber-500/10 text-amber-100"
+                              : "border border-white/5 bg-white/[0.04] text-slate-100"
+                        }`}
                       >
-                        <MessageSquare className="h-3.5 w-3.5 shrink-0 text-teal-300" />
-                        <span className="truncate font-medium">{s.label}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteSession(s.sessionId)}
-                        aria-label={`Delete ${s.label}`}
-                        className="ml-2 rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                        <p className="whitespace-pre-wrap">{msg.text}</p>
+                        {!isUser && !isSystem ? (
+                          <button
+                            type="button"
+                            onClick={() => speakResponse(msg.spokenText || msg.text, msg.language || currentLang)}
+                            className="mt-1.5 inline-flex items-center gap-1 text-[11px] text-teal-300 hover:underline"
+                          >
+                            <Volume2 className="h-3 w-3" /> Listen
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                   );
                 })}
+                <div ref={historyEndRef} />
               </div>
-            </div>
+            </motion.aside>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
 
-            {/* Optional Self Check-Ins & Communication Style */}
-            <div className="space-y-2 rounded-2xl border border-white/10 bg-white/[0.03] p-3.5 text-xs">
-              <div className="flex items-center gap-1.5 font-semibold text-teal-200">
-                <ClipboardList className="h-4 w-4" />
-                Optional Reflection &amp; Pace
+      {/* Collapsible Left Drawer: Anonymous Sessions & Check-In */}
+      <AnimatePresence>
+        {toolsDrawerOpen ? (
+          <motion.div
+            key="sessions-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setToolsDrawerOpen(false)}
+            className="fixed inset-0 z-40 flex justify-start bg-slate-950/65 backdrop-blur-sm"
+          >
+            <motion.aside
+              key="sessions-drawer"
+              initial={{ x: -340 }}
+              animate={{ x: 0 }}
+              exit={{ x: -340 }}
+              transition={{ type: "spring", stiffness: 320, damping: 32 }}
+              onClick={(e) => e.stopPropagation()}
+              className="flex h-full w-full max-w-sm flex-col gap-4 overflow-y-auto border-r border-white/10 bg-[#071121]/95 p-5 shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">Sessions &amp; Check-In</h2>
+                  <p className="text-[11px] text-slate-400">
+                    Local ID: <span className="font-mono text-teal-300">{activeSession?.sessionId}</span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setToolsDrawerOpen(false)}
+                  aria-label="Close sessions drawer"
+                  className="rounded-full p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <p className="text-[11px] text-slate-300">
-                Pace: <strong className="text-teal-200">{DISC_LABELS[aiInsights.discStyle] || aiInsights.discStyle}</strong>
-              </p>
-              {services?.ai?.available ? (
-                <div className="flex flex-wrap gap-2 pt-1">
+
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-teal-200">Anonymous Sessions</span>
                   <button
                     type="button"
-                    onClick={() => handleStartScreening("phq9")}
-                    className="rounded-full border border-teal-400/35 bg-teal-500/15 px-3 py-1 text-[11px] font-medium text-teal-100 hover:bg-teal-500/25"
+                    onClick={() => onNewSession()}
+                    className="inline-flex items-center gap-1 rounded-full bg-teal-500/20 px-2.5 py-1 text-xs font-medium text-teal-200 hover:bg-teal-500/30"
                   >
-                    PHQ-9 Check-In
+                    <Plus className="h-3.5 w-3.5" /> New
                   </button>
+                </div>
+                <input
+                  type="text"
+                  value={activeSession?.patientAlias || ""}
+                  onChange={(e) => onUpdateAlias(e.target.value)}
+                  placeholder="Optional local alias (e.g., Meera)"
+                  className="w-full rounded-xl border border-slate-700/80 bg-slate-900/70 px-3 py-2 text-xs text-slate-100 focus:border-teal-400 focus:outline-none"
+                />
+                <div className="max-h-44 space-y-1.5 overflow-y-auto">
+                  {sessions.map((s) => {
+                    const active = s.sessionId === activeSession?.sessionId;
+                    return (
+                      <div
+                        key={s.sessionId}
+                        className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs ${
+                          active
+                            ? "border-teal-400/50 bg-teal-500/15 text-teal-100"
+                            : "border-slate-800 bg-slate-900/40 text-slate-300"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectSession(s.sessionId);
+                            setToolsDrawerOpen(false);
+                          }}
+                          className="flex flex-1 items-center gap-2 text-left"
+                        >
+                          <MessageSquare className="h-3.5 w-3.5 shrink-0 text-teal-300" />
+                          <span className="truncate font-medium">{s.label}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteSession(s.sessionId)}
+                          aria-label={`Delete ${s.label}`}
+                          className="ml-2 rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2 rounded-2xl border border-white/10 bg-white/[0.03] p-3.5 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold text-teal-200">
+                  <ClipboardList className="h-4 w-4" />
+                  Optional Reflection &amp; Pace
+                </div>
+                <p className="text-[11px] text-slate-300">
+                  Pace: <strong className="text-teal-200">{DISC_LABELS[aiInsights.discStyle] || aiInsights.discStyle}</strong>
+                </p>
+                {services?.ai?.available ? (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => handleStartScreening("phq9")}
+                      className="rounded-full border border-teal-400/35 bg-teal-500/15 px-3 py-1 text-[11px] font-medium text-teal-100 hover:bg-teal-500/25"
+                    >
+                      PHQ-9 Check-In
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleStartScreening("gad7")}
+                      className="rounded-full border border-cyan-400/35 bg-cyan-500/15 px-3 py-1 text-[11px] font-medium text-cyan-100 hover:bg-cyan-500/25"
+                    >
+                      GAD-7 Check-In
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+
+              {nextContext?.next_activity ? (
+                <div className="rounded-2xl border border-cyan-500/25 bg-cyan-950/25 p-3.5 text-xs">
+                  <div className="flex items-center gap-1.5 font-semibold text-cyan-200">
+                    <Sparkles className="h-4 w-4" />
+                    SafeBridge Next Cue
+                  </div>
+                  <p className="mt-1 text-slate-200">{nextContext.conversation_prompt}</p>
+                  {nextContext.reminder_time ? (
+                    <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-cyan-500/15 px-2 py-0.5 text-[11px] text-cyan-200">
+                      <Moon className="h-3 w-3" /> {nextContext.reminder_time}
+                    </span>
+                  ) : null}
                   <button
                     type="button"
-                    onClick={() => handleStartScreening("gad7")}
-                    className="rounded-full border border-cyan-400/35 bg-cyan-500/15 px-3 py-1 text-[11px] font-medium text-cyan-100 hover:bg-cyan-500/25"
+                    onClick={() => {
+                      setToolsDrawerOpen(false);
+                      onNavigateTab("safebridge");
+                    }}
+                    className="mt-2 block text-teal-300 underline hover:text-teal-200"
                   >
-                    GAD-7 Check-In
+                    Open SafeBridge Plan
                   </button>
                 </div>
               ) : null}
-            </div>
 
-            {/* SafeBridge Cue */}
-            {nextContext?.next_activity ? (
-              <div className="rounded-2xl border border-cyan-500/25 bg-cyan-950/25 p-3.5 text-xs">
-                <div className="flex items-center gap-1.5 font-semibold text-cyan-200">
-                  <Sparkles className="h-4 w-4" />
-                  SafeBridge Next Cue
-                </div>
-                <p className="mt-1 text-slate-200">{nextContext.conversation_prompt}</p>
-                {nextContext.reminder_time ? (
-                  <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-cyan-500/15 px-2 py-0.5 text-[11px] text-cyan-200">
-                    <Moon className="h-3 w-3" /> {nextContext.reminder_time}
-                  </span>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setToolsDrawerOpen(false);
-                    onNavigateTab("safebridge");
-                  }}
-                  className="mt-2 block text-teal-300 underline hover:text-teal-200"
-                >
-                  Open SafeBridge Plan
-                </button>
-              </div>
-            ) : null}
-
-            {/* Support Shortcut */}
-            <button
-              type="button"
-              onClick={() => {
-                setToolsDrawerOpen(false);
-                onOpenEscalation([], "Immediate support requested from Sanctuary.");
-              }}
-              className="mt-auto inline-flex items-center justify-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-4 py-2 text-xs font-medium text-rose-100 hover:bg-rose-500/25"
-            >
-              <ShieldAlert className="h-3.5 w-3.5" /> Confidential Support 14416
-            </button>
-          </div>
-        </div>
-      ) : null}
+              <button
+                type="button"
+                onClick={() => {
+                  setToolsDrawerOpen(false);
+                  onOpenEscalation([], "Immediate support requested from Sanctuary.");
+                }}
+                className="mt-auto inline-flex items-center justify-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-4 py-2 text-xs font-medium text-rose-100 hover:bg-rose-500/25"
+              >
+                <ShieldAlert className="h-3.5 w-3.5" /> Confidential Support 14416
+              </button>
+            </motion.aside>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   );
 }
